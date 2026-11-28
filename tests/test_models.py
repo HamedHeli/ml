@@ -495,6 +495,23 @@ def test_transformer_anatomy():
     assert r["kv_bytes_per_token"]["GQA (8 K/V heads)"] == 128 * 1024
     assert r["kv_bytes_at_8k"]["MHA (32 K/V heads)"] == 4 * 2**30
 
+def test_gated_mlp_linear_attention():
+    m = load("17-sequence-models-and-transformers", "gated_mlp_linear_attention")
+    t = m.silu_table()
+    assert -0.279 < t["min_value"] < -0.278 and abs(t["min_at"] + 1.278) < 0.001
+    assert [round(r["h = SiLU(g) * u"], 2) for r in t["rows"]] == [-0.14, 0.0, 1.46, 5.72]
+    la = m.linear_vs_softmax()
+    assert la["parallel_vs_recurrent_max_diff"] < 1e-12 and la["phi_min"] > 0 and la["linear_vs_softmax_max_diff"] > 0.1
+    assert m.attention_costs()[1]["ratio"] == 64
+    s = m.linear_state_sizes()
+    assert s["states_per_layer"] == 8 and s["state_shape"] == (128, 128) and 64 < s["break_even_tokens"] < 65
+    k = m.kv_cache_reads()
+    assert k["tables"]["K"] == 256 and abs(k["cache_GB"] - 15.73) < 0.01
+    d = m.dilution()
+    n = 100_000
+    assert d["softmax"][n][15.0] > 0.95 and d["softmax"][n][0.0] < 1e-4 and d["linear"][n] < 1e-3 < d["softmax"][n]["same keys"]
+    assert abs(m.per_position_weights()["per_position_qkv_params"] / 1e12 - 6.6) < 0.05
+
 # 18 ---------------------------------------------------------------------------------
 def test_diffusion_posterior_coefficients():
     d = load("18-diffusion-and-image-generation", "diffusion")

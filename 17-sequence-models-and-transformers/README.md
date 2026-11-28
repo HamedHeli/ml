@@ -63,6 +63,12 @@ eight questions from a chat: a SwiGLU gate vs. Mixture of Experts, the two-layer
 encoder/decoder, what makes BERT an encoder and chat LLMs decoders, where a chatbot's vectors come from, what the KV
 cache stores, how 32 query heads share 8 K/V heads, and Llama 3 8B's matrix shapes and parameter count.
 
+**Gated MLPs and linear attention:** [gated MLPs, SiLU, linear attention and the KV cache](gated-mlp-linear-attention-qa.md)
+continues those questions: the gated vs. plain MLP formula, what SiLU is and what "scaling" by it looks like (with a
+plot), linear attention and why `φ(K)ᵀV` is a state, what a token computes at inference with a state or a KV cache,
+why long-context decoding is bandwidth-bound, whether more context dilutes each token, and where a generated
+token's `q`, `k`, `v` come from.
+
 
 **Positions and RoPE:** [how RoPE positions tokens](rope-positions.md) answers where position 0 is, how the counter
 and the KV cache work during generation, why each token gets 64 angles at 64 speeds (the clock with many hands, and
@@ -82,6 +88,7 @@ you can check by hand.
 | [`llm_architectures.py`](llm_architectures.py) | the gallery's architectures as data, the family classifier, adoption counts by period, the comparison table and the figures in [llm-architecture-design.md](llm-architecture-design.md) |
 | [`llm_block_mechanisms.py`](llm_block_mechanisms.py) | one check per mechanism in [llm-block-mechanisms.md](llm-block-mechanisms.md): signal through depth, post- vs pre-norm training, RMSNorm properties, score scaling, QK-norm, RoPE's relative property, dropout regimes, inert attention biases, GQA and KV-cache sizes |
 | [`transformer_anatomy.py`](transformer_anatomy.py) | the checks in [transformer-anatomy-qa.md](transformer-anatomy-qa.md): SwiGLU vs. MoE weight use, causal vs. bidirectional masks, KV-cache decoding with GQA = full recompute, Llama 3 8B shapes, parameters and KV-cache sizes |
+| [`gated_mlp_linear_attention.py`](gated_mlp_linear_attention.py) | the checks in [gated-mlp-linear-attention-qa.md](gated-mlp-linear-attention-qa.md): SiLU's minimum and the scaling example, linear attention's parallel form = recurrent state form, softmax vs. linear costs, state vs. KV-cache sizes, bytes read per token at 120K context, dilution under softmax vs. linear attention; `--plot` draws `figures/silu_gate.png` |
 | [`rope_positions.py`](rope_positions.py) | the checks in [rope-positions.md](rope-positions.md): per-pair frequency table, clock uniqueness, relative-only scores, KV-cache decoding vs full recompute, the worked sentence, PI / NTK / YaRN angle ranges |
 | [`worked_example.py`](worked_example.py) | the hand calculation in [worked-example.md](worked-example.md): attention, residual + LayerNorm, 4 → 16 → 4 MLP |
 
@@ -93,6 +100,7 @@ python 17-sequence-models-and-transformers/rope_positions.py      # under a seco
 python 17-sequence-models-and-transformers/worked_example.py      # instant
 python 17-sequence-models-and-transformers/llm_block_mechanisms.py # about 2 min
 python 17-sequence-models-and-transformers/transformer_anatomy.py  # under a second
+python 17-sequence-models-and-transformers/gated_mlp_linear_attention.py  # under a second
 python 17-sequence-models-and-transformers/llm_architectures.py   # instant; rewrites the CSV and figures/llm_*.png
 ```
 

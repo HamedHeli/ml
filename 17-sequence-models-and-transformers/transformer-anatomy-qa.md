@@ -2,7 +2,8 @@
 
 [back to the folder](README.md) · each mechanism in depth: [inside a modern LLM block](llm-block-mechanisms.md) ·
 positions and decoding: [how RoPE positions tokens](rope-positions.md) · numerical checks:
-[`transformer_anatomy.py`](transformer_anatomy.py)
+[`transformer_anatomy.py`](transformer_anatomy.py) · follow-up questions (SiLU, linear attention, KV-cache cost):
+[gated MLPs and linear attention](gated-mlp-linear-attention-qa.md)
 
 Written from a chat on 2026-11-27. The questions were:
 
