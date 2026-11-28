@@ -1,0 +1,64 @@
+name: deep-ltmle-coverage
+
+# Monte Carlo coverage study for Deep LTMLE (17-sequence-models-and-transformers/deep-ltmle-coverage).
+# Runs only on pushes to the runs/deep-ltmle-coverage branch. Each job runs 4 replications in parallel
+# (one per core); results are uploaded as artifacts.
+on:
+  push:
+    branches: [runs/deep-ltmle-coverage]
+    paths: [17-sequence-models-and-transformers/deep-ltmle-coverage/**, .github/workflows/deep-ltmle-coverage.yml]
+
+jobs:
+  rep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        tau: [20, 30]
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+    defaults:
+      run:
+        working-directory: 17-sequence-models-and-transformers/deep-ltmle-coverage
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements.txt
+      - run: pip install --no-deps git+https://github.com/shirakawatoru/dltmle.git@2a27886d030e91b9d53a0d8a7594e11f407dc565
+      - name: run 4 replications in parallel
+        run: |
+          mkdir -p out
+          base=$(( ${{ matrix.chunk }} * 4 ))
+          for i in 0 1 2 3; do
+            s=$(( base + i ))
+            python run.py --tau ${{ matrix.tau }} --seeds $s-$s --out out/tau${{ matrix.tau }}_seed$s.jsonl > out/log_$s.txt 2>&1 &
+          done
+          wait
+          cat out/*.jsonl | wc -l
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tau${{ matrix.tau }}-chunk${{ matrix.chunk }}
+          path: 17-sequence-models-and-transformers/deep-ltmle-coverage/out/
+
+  truth:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: 17-sequence-models-and-transformers/deep-ltmle-coverage
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: pip install --no-deps git+https://github.com/shirakawatoru/dltmle.git@2a27886d030e91b9d53a0d8a7594e11f407dc565
+      - run: mkdir -p out && python truth.py 10 20 30 | tee out/truth.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: truth
+          path: 17-sequence-models-and-transformers/deep-ltmle-coverage/out/truth.json
