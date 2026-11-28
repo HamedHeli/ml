@@ -205,6 +205,10 @@ intervals vs a nonparametric bootstrap. The output is a coverage-vs-horizon plot
 recipe. A cheap version of cross-fitting worth testing: train the backbone once on all data, then cross-fit only the
 heads, and measure how much that loses relative to full cross-fitting.
 
+> **Started:** a first replication of idea 1 is in [deep-ltmle-coverage/](deep-ltmle-coverage/README.md). With the
+> authors' code and their simple survival DGP, targeted Deep LTMLE covers 0.92 / 0.94 / 0.98 at τ = 10 / 20 / 30; only
+> the untargeted plug-in undercovers. The paper's complex DGP (the one with 0.71) is underspecified and still untested.
+
 **2. Targeting inside the transformer.** Combine Deep LTMLE with Targeted Deep Architectures: instead of a separate
 logistic fluctuation per time point, update a small set of weights (say the `Q` heads, or a LoRA adapter on the last
 block) along the projected EIF direction for all `t` at once. This gives one network that is both the nuisance model

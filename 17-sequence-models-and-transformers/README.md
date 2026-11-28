@@ -71,7 +71,8 @@ why Llama 3 raised the base to 500 000), a worked sentence, and context extensio
 **Research note, transformers for causal inference over time:** [transformers as nuisance learners for longitudinal TMLE](transformers-for-longitudinal-tmle.md)
 surveys deep sequence models for time-varying treatments (RMSN, CRN, G-Net, Causal Transformer, IGC-Net, …), the work that
 adds targeting or doubly robust corrections (DeepACE, Deep LTMLE, DR-FRL, OrthoGen), the open gaps (coverage at long
-horizons, cross-fitting, positivity, benchmarks) and three project ideas.
+horizons, cross-fitting, positivity, benchmarks) and three project ideas. A first [coverage replication of Deep LTMLE](deep-ltmle-coverage/README.md)
+runs the authors' code at τ = 10 / 20 / 30 with five variants (plug-in, common and per-time targeting, no clipping, cross-fitting).
 
 **Worked example:** [one token through one Transformer block](worked-example.md) follows "tree" in "I am the tree I saw
 yesterday" through Q/K/V, softmax, the weighted sum of Values, residual + LayerNorm and the 4 → 16 → 4 MLP, with numbers
