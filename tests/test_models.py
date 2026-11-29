@@ -602,3 +602,19 @@ def test_online_evaluation():
     assert r["fixed_horizon"] < 0.07 and r["daily_peeking"] > 0.15
     r = on.ope(seed=1)
     assert abs(r["ips"] - r["true_new"]) < 0.01 < abs(r["naive"] - r["true_new"])
+
+
+def test_deep_ltmle_coverage_summary():
+    """analyze.summarize: coverage, bias and oracle coverage on hand-made rows; committed results load."""
+    m = load("17-sequence-models-and-transformers/deep-ltmle-coverage", "analyze")
+    truth = {10: 0.5}
+    rows = [dict(tau=10, seed=s, common=dict(est=0.5 + d, se=0.1)) for s, d in enumerate([0.0, 0.1, -0.1, 0.3])]
+    out = m.summarize(truth, rows)[(10, "common")]
+    assert out["reps"] == 4
+    assert np.isclose(out["bias"], 0.075)
+    assert np.isclose(out["coverage"], 0.75)        # |0.3| > 1.96 * 0.1
+    res = os.path.join(ROOT, "17-sequence-models-and-transformers/deep-ltmle-coverage/results")
+    t, rs = m.load(os.path.join(res, "truth.json"),
+                   [os.path.join(res, f) for f in os.listdir(res) if f.endswith(".jsonl")])
+    s = m.summarize(t, rs)
+    assert s[(30, "common")]["reps"] == 100 and 0.9 <= s[(30, "common")]["coverage"] <= 1.0
