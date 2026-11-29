@@ -8,7 +8,7 @@ survey note.
 
 **The short answer, so far.** With the authors' own code and their fully specified survival DGP, we **do not**
 reproduce the collapse once the targeting step is run. Targeted Deep LTMLE covers 0.92 / 0.94 / 0.98 at τ = 10 / 20 /
-30, and 2-fold cross-fitting gives 0.92 / 0.95 / 0.96. What does undercover is the **untargeted plug-in** (0.85 / 0.84 /
+30, and 2-fold cross-fitting gives 0.92 / 0.95 / 0.96. What does undercover is the **untargeted plug-in** (0.87 / 0.84 /
 0.89). Its Wald interval uses the EIF variance, but its spread across replications is much larger than that SE
 (0.056 vs 0.032 at τ = 30), because a plug-in is not asymptotically linear. The paper's headline 0.71 row is labelled
 "initial estimate with TDHT", the untargeted plug-in, so part of the paper's drop is this effect. But the paper's
@@ -25,7 +25,7 @@ coverage, but it prevents rare blow-ups: in one τ = 30 replication the unclippe
 | DGP | `dltmle.example_dgp`: survival outcome with censoring, W ~ N(0,1), one time-varying L_t, sticky treatment (logit has `5·A_{t−1}`). Close to the paper's "simple synthetic survival" setting (Appendix F.2) plus censoring. The paper's complex DGP (F.3) could not be used: `p`, `L̄_j` and `Ā` are undefined on the page and "tan" looks like a typo for tanh |
 | Estimand | `E[Y_τ^{ā=1}]`, risk by τ under always-treat and no censoring |
 | Truth | Monte Carlo, n = 10⁶ under the intervention: 0.0664 / 0.1279 / 0.1854 (MC SE ≤ 0.0004), [`truth.py`](truth.py) |
-| Sample size, reps | n = 1000; 100 replications at τ = 20, 30 (GitHub Actions); 59 so far at τ = 10 (cloud CPU, still running) |
+| Sample size, reps | n = 1000; 100 replications at each τ (τ = 20, 30 on GitHub Actions; τ = 10 on cloud CPU) |
 | Network | fixed, not tuned: embedding 16, time 8, type 8, hidden 32, 2 layers, 4 heads, dropout 0, Adam lr 1e-3, α = β = 0.1, 100 epochs, batch 64. The paper tuned per setting on a 30% validation split; we fixed one setting in advance so the variants are comparable |
 | Interval | Wald, estimate ± 1.96 · sqrt(P_n D*² / n), as in the paper |
 
@@ -47,10 +47,10 @@ SE is too small" from "the estimator is biased". Coverage has a Monte Carlo SE o
 
 | τ | variant | reps | bias | emp SD | mean SE | RMSE | **coverage** | oracle cov. |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 10 | initial | 59 | −0.0019 | 0.0174 | 0.0152 | 0.0174 | **0.85** | 0.95 |
-| 10 | common | 59 | −0.0016 | 0.0140 | 0.0151 | 0.0139 | **0.92** | 0.97 |
-| 10 | seq | 59 | −0.0012 | 0.0145 | 0.0151 | 0.0144 | **0.90** | 0.97 |
-| 10 | cf2_common | 59 | −0.0039 | 0.0139 | 0.0169 | 0.0143 | **0.92** | 0.97 |
+| 10 | initial | 100 | −0.0010 | 0.0182 | 0.0151 | 0.0182 | **0.87** | 0.96 |
+| 10 | common | 100 | 0.0001 | 0.0149 | 0.0150 | 0.0148 | **0.92** | 0.95 |
+| 10 | seq | 100 | 0.0005 | 0.0154 | 0.0150 | 0.0154 | **0.90** | 0.96 |
+| 10 | cf2_common | 100 | −0.0018 | 0.0148 | 0.0166 | 0.0148 | **0.92** | 0.96 |
 | 20 | initial | 100 | 0.0066 | 0.0324 | 0.0232 | 0.0329 | **0.84** | 0.95 |
 | 20 | common | 100 | −0.0012 | 0.0223 | 0.0230 | 0.0222 | **0.94** | 0.96 |
 | 20 | common_noclip | 100 | −0.0013 | 0.0224 | 0.0230 | 0.0223 | **0.94** | 0.96 |
@@ -82,7 +82,7 @@ What the table says:
 - **The paper's complex DGP is still untested.** It is the one with the 0.71, and its equations are incomplete. Next
   step: email the authors for the simulation script, or rebuild F.3 with stated assumptions (p = 5 covariates, L̄_j and
   Ā as running means over the last h steps, tanh for "tan") and rerun this exact harness on it.
-- **Harder positivity.** In this DGP, always-treat has decent support (median max weight 21 / 29 / 56). A DGP that
+- **Harder positivity.** In this DGP, always-treat has decent support (median max weight 19 / 29 / 56). A DGP that
   makes `∏ 1/g_t` heavier-tailed as τ grows would show whether clipping, cross-fitting or a different estimand is
   needed.
 - **Tuning.** We used one fixed architecture. A tuned or larger network can overfit `Q` and shrink the EIF variance;
