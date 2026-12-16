@@ -102,7 +102,7 @@ care about?* Only an experiment on real traffic answers it.
 | [`leakage.py`](leakage.py) | feature selection outside vs. inside CV on random labels; a target-leaking feature; random vs. forward split on a drifting time series |
 | [`skew.py`](skew.py) | a fraud model with a batch and an online feature pipeline; unit, imputation and staleness bugs; feature-parity checks and PSI; real population drift for contrast |
 | [`online.py`](online.py) | two-proportion z-test and sample size; power by simulation; peeking in A/A tests; naive replay vs. IPS off-policy evaluation |
-| [`calibration.py`](calibration.py) | Platt scaling (Newton) and isotonic regression (PAV) from scratch; known distortions, learning curves, ties, naive Bayes and random forest; calibration checks (reliability diagram, ECE / MCE, Brier decomposition, calibration intercept and slope). Write-up with figures: [Platt vs. isotonic](calibration-platt-vs-isotonic.md) |
+| [`calibration.py`](calibration.py) | Platt scaling (Newton) and isotonic regression (PAV) from scratch; known distortions, learning curves, ties, naive Bayes and random forest; calibration checks (reliability diagram, ECE / MCE, Brier decomposition, calibration intercept and slope); goodness-of-fit tests (Hosmer–Lemeshow, Cox) vs. two-sample drift tests. Write-up with figures: [Platt vs. isotonic](calibration-platt-vs-isotonic.md) |
 
 ```bash
 python 20-evaluation/leakage.py      # about 1 s

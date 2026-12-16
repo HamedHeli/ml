@@ -646,3 +646,26 @@ def test_calibration_checks():
     for k in ("over_confident", "under_confident", "shifted_base_rate"):
         assert rep[k]["ece"] > 5 * rep["true_probability"]["ece"]
         assert rep[k]["mce"] >= rep[k]["ece"] and rep[k]["p_joint"] < 1e-6
+
+
+def test_goodness_of_fit_vs_two_sample():
+    cb = load("20-evaluation", "calibration")
+    rng = np.random.default_rng(0)
+    p = rng.random(3000)
+    y = (rng.random(3000) < p).astype(float)
+    hl = cb.hosmer_lemeshow(y, p, 10, external=True)
+    assert hl["df"] == 10 and np.isclose(hl["observed"].sum(), y.sum()) and np.isclose(hl["expected"].sum(), p.sum())
+    # brute force: deciles of p, Pearson chi2 over events and non-events
+    order = np.argsort(p)
+    h = 0.0
+    for g in np.array_split(order, 10):
+        o, e, n = y[g].sum(), p[g].sum(), len(g)
+        h += (o - e) ** 2 / e + ((n - o) - (n - e)) ** 2 / (n - e)
+    assert np.isclose(hl["statistic"], h)
+    r = cb.misspecified_logistic(seed=1)
+    lin, quad = r["linear (misspecified)"], r["with x^2 (correct)"]
+    assert lin["hl"]["p_value"] < 1e-6 < 0.01 < quad["hl"]["p_value"]
+    assert abs(lin["cox"]["slope"] - 1) < 1e-6 and lin["cox"]["p_joint"] > 0.99   # Cox is blind in-sample
+    g = cb.gof_vs_two_sample(seed=1)
+    assert g["covariate_shift"]["ks_p"] < 1e-6 and g["covariate_shift"]["cox_p"] > 0.01
+    assert g["concept_drift"]["ks_p"] > 0.01 and g["concept_drift"]["cox_p"] < 1e-6 and g["concept_drift"]["hl_p"] < 1e-6

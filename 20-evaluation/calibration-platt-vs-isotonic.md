@@ -252,7 +252,8 @@ A calibrated model has `α = 0, β = 1`. This is the Platt map, used as a test i
 - **Large samples reject small misfits.** On 25,000 test cases the joint test rejects even the recalibrated models
   (random forest after Platt: slope 0.98, CITL +0.08, p = 0.001). Report the estimates of `α` and `β` with
   confidence intervals, and judge whether the size of the miscalibration matters, rather than relying on the p-value.
-  The Hosmer–Lemeshow test has the same problem and also depends on the bins.
+  The Hosmer–Lemeshow test has the same problem and also depends on the bins (see
+  [goodness-of-fit tests](#goodness-of-fit-tests-does-the-model-fit) below).
 - This is the standard check for clinical prediction models (Van Calster et al. 2016, 2019: "weak calibration" means
   `α = 0, β = 1`; "moderate" means the calibration curve is on the diagonal).
 
@@ -282,7 +283,121 @@ linear in logit space, so one slope summarises it only roughly.
 3. **Log loss or Brier score** (proper scores, with a bootstrap interval), plus the Brier decomposition to show how
    much is calibration and how much is discrimination.
 4. **ECE** (and MCE where the worst region matters), with the binning stated.
-5. **AUC separately**, for ranking. None of the above replaces it, and it replaces none of them.
+5. A **goodness-of-fit test** (Cox's joint test; Hosmer–Lemeshow if a reviewer expects it), read together with the
+   estimates in 2, never alone.
+6. **AUC separately**, for ranking. None of the above replaces it, and it replaces none of them.
+
+## Goodness-of-fit tests: does the model fit?
+
+A goodness-of-fit (GOF) test asks whether the data are consistent with the model's own probabilities:
+
+```
+H₀:  P(y = 1 | x) = p̂(x)   for every x       (one sample of pairs (p̂ᵢ, yᵢ); the model supplies the expected values)
+```
+
+Rejecting says the model's probabilities are wrong somewhere. Not rejecting does not say the model is good: the test
+may lack power, and a model that always predicts the base rate fits perfectly. Two tests are standard for binary
+outcomes.
+
+### Cox's logistic recalibration test
+
+The intercept / slope fit of [section 4](#4-logistic-recalibration-calibration-intercept-and-slope) is also a test:
+a likelihood-ratio test of `α = 0, β = 1` (2 df). It tests one specific, two-parameter kind of misfit (wrong base
+rate, wrong spread), so it is powerful against those and blind to everything else, such as a curve that crosses the
+diagonal twice.
+
+**It is useless in-sample for logistic regression.** The maximum-likelihood score equations of a logistic model with
+an intercept force `Σ p̂ᵢ = Σ yᵢ` and `Σ p̂ᵢ zᵢ = Σ yᵢ zᵢ` for its own linear predictor `zᵢ`, so on the training data
+the recalibration fit returns exactly `α = 0, β = 1` (checked in experiment 8: slope 1.000, p = 1.0, for a model
+that is badly misspecified). It is a test for **validation** data or for a model fit by something else.
+
+### Hosmer–Lemeshow test
+
+Hosmer & Lemeshow (1980): sort the cases by `p̂`, cut them into `g` groups of equal size (usually deciles), and
+compare observed with expected event counts in each group with a Pearson `χ²`:
+
+```
+H = Σ_g (O_g − E_g)² / (E_g (1 − E_g/n_g)),    E_g = Σ_{i in g} p̂ᵢ,   O_g = Σ_{i in g} yᵢ
+H ~ χ²(g − 2)  on the data the model was fit on;   χ²(g)  on independent validation data
+```
+
+`hosmer_lemeshow(y, p, groups, external)` in [`calibration.py`](calibration.py). The `χ²` here compares observed
+counts with counts **the model predicts**; it is a goodness-of-fit `χ²`, not the homogeneity `χ²` that compares two
+observed samples.
+
+**In-sample, where HL was designed to work** (experiment 8): a logistic regression on `x` when the truth has an `x²`
+term, 5,000 cases.
+
+| model | HL (10 groups, 8 df) | p | Cox slope, p | mean p̂ vs. mean y |
+| --- | ---: | ---: | --- | --- |
+| logistic on `x` (misspecified) | 554.3 | 10⁻¹¹⁴ | 1.000, p = 1.0 | 0.367 vs. 0.367 |
+| logistic on `x, x²` (correct) | 7.0 | 0.54 | 1.000, p = 1.0 | 0.367 vs. 0.367 |
+
+Both models are calibrated in the large and Cox cannot tell them apart; HL sees the missing curvature because it
+compares counts across the whole range of `p̂`.
+
+**Its weaknesses**:
+
+- **It depends on the grouping.** One sample of 1,500 cases from a mildly over-confident model (true logit =
+  0.85 × the model's), tested on validation data:
+
+  | groups | 5 | 8 | 10 | 12 | 15 | 20 | 30 |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | HL p-value | 0.011 | 0.018 | 0.006 | 0.031 | **0.060** | 0.008 | **0.154** |
+
+  The verdict at 5% changes with an arbitrary choice; Cox's test on the same sample gives p = 0.006. Ties in `p̂` make
+  the groups depend on the sort order as well (Hosmer et al. 1997).
+- **Power grows with n, so large samples reject everything.** Rejection rate at 5%, 200 repeats:
+
+  | n | HL, slope-0.85 model | Cox, slope-0.85 model | HL, calibrated | Cox, calibrated |
+  | ---: | ---: | ---: | ---: | ---: |
+  | 500 | 0.23 | 0.27 | 0.04 | 0.06 |
+  | 2,000 | 0.59 | 0.79 | 0.05 | 0.05 |
+  | 10,000 | 1.00 | 1.00 | 0.03 | 0.03 |
+  | 50,000 | 1.00 | 1.00 | 0.05 | 0.07 |
+
+  Both tests hold their 5% level on a calibrated model. Against this two-parameter misfit Cox is more powerful, as
+  expected; HL spends 10 degrees of freedom looking for any shape. With small samples neither finds a real misfit;
+  with 10,000 cases both find a misfit that may not matter. Report effect sizes (slope, CITL, ECE, the reliability
+  diagram) next to any p-value.
+- **One number, no direction.** `H` says the fit is off, not where; the table of `O_g` and `E_g` (returned by the
+  function) and the reliability diagram do.
+
+Alternatives: Spiegelhalter's `z` test (one df, based on the Brier score), the le Cessie–van Houwelingen smoothed
+residual test, and for in-sample logistic models the Osius–Rojek or Stukel tests (Hosmer et al. 1997 compare them).
+
+## Goodness of fit is not a comparison of two distributions
+
+The drift tests in [the distribution-shift note](distribution-shift-tests.md) (KS, Anderson–Darling, the
+homogeneity `χ²`, MMD, C2ST, PSI) answer a different question:
+
+| | **Goodness of fit** (this note) | **Two-sample test** (distribution-shift note) |
+| --- | --- | --- |
+| Question | are the model's probabilities right? | did a distribution change? |
+| H₀ | `P(y = 1 \| x) = p̂(x)` | `P_reference = P_new` |
+| Data | one sample of pairs `(p̂ᵢ, yᵢ)`, **labels needed** | two samples of the same variable (features, scores, labels); labels not needed for input drift |
+| Role of the model | supplies the expected values | none (it is just one more variable you can monitor) |
+| Examples | Cox recalibration test, Hosmer–Lemeshow, Spiegelhalter, reliability diagram | KS, AD, `χ²` homogeneity, MMD, C2ST, PSI |
+| Rejection means | the model is wrong for this population | this population differs from the reference |
+
+The two can disagree in both directions. A model trained on reference data (`x ~ N(0, 1)`,
+`P(y | x) = σ(x − 1)`), scored on three new samples of 20,000 (experiment 9):
+
+| new sample | KS on `x` (two-sample) | HL (GOF) | Cox (GOF) | slope | CITL | mean p̂ / mean y |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| no change | p = 0.46 | p = 0.37 | p = 0.63 | 1.01 | +0.01 | 0.30 / 0.31 |
+| **covariate shift**: `x ~ N(1, 1)`, same `P(y \| x)` | **p ≈ 0** | p = 0.08 | p = 0.62 | 0.99 | +0.01 | 0.50 / 0.50 |
+| **concept drift**: same `x`, `P(y \| x) = σ(0.4x − 0.2)` | p = 0.57 | **p ≈ 0** | **p ≈ 0** | 0.41 | +0.77 | 0.30 / 0.45 |
+
+- **Covariate shift**: the inputs moved, so the two-sample test fires, but the model is still correct for every `x`,
+  so the GOF tests pass. Nothing needs fixing (though the operating threshold may need revisiting, since the
+  positive rate went from 0.30 to 0.50).
+- **Concept drift**: the inputs did not move, so every input-drift test is silent; only a GOF test on newly
+  labelled data finds that the model is wrong (slope 0.41: the model is now over-confident).
+- So **monitor both**: two-sample tests on inputs and scores (cheap, no labels, early warning), and GOF tests on
+  labelled data as it arrives (the only way to see `P(y | x)` change). A two-sample test on `p̂` alone is a check on
+  the score distribution, not on calibration: it cannot tell a shifted population with a correct model from a wrong
+  model.
 
 ## References
 
@@ -294,6 +409,12 @@ linear in logit space, so one slope summarises it only roughly.
 - M. Kull, T. Silva Filho, P. Flach (2017). *Beta calibration.* AISTATS.
 - V. Vovk, I. Petej (2014). *Venn–Abers predictors.* UAI.
 - A. H. Murphy (1973). *A new vector partition of the probability score.* J. Applied Meteorology.
+- D. W. Hosmer, S. Lemeshow (1980). *Goodness of fit tests for the multiple logistic regression model.*
+  Communications in Statistics: Theory and Methods.
+- D. W. Hosmer, T. Hosmer, S. le Cessie, S. Lemeshow (1997). *A comparison of goodness-of-fit tests for the logistic
+  regression model.* Statistics in Medicine.
+- D. J. Spiegelhalter (1986). *Probabilistic prediction in patient management and clinical trials.* Statistics in
+  Medicine.
 - D. R. Cox (1958). *Two further applications of a model for binary regression.* Biometrika.
 - D. B. Stephenson, C. A. S. Coelho, I. T. Jolliffe (2008). *Two extra components in the Brier score decomposition.*
   Weather and Forecasting.

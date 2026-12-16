@@ -17,7 +17,10 @@ Experiments (run `python 20-evaluation/calibration.py`, about 10 s; add `--plot`
 4. two real models on the same data: Gaussian naive Bayes (over-confident) and a random forest (under-confident at
    the extremes), before and after each calibrator;
 5-7. calibration checks (`calibration_report`): ECE and MCE, the Murphy Brier decomposition, and the logistic
-   recalibration intercept / slope test, on forecasts with a known truth and on the real models; ECE vs. bin count.
+   recalibration intercept / slope test, on forecasts with a known truth and on the real models; ECE vs. bin count;
+8-9. goodness-of-fit tests (Hosmer-Lemeshow, Cox): in-sample on a misspecified logistic model, dependence on the
+   number of groups, power vs. n; and how they differ from a two-sample test (KS) under covariate shift and concept
+   drift.
 """
 from __future__ import annotations
 
@@ -241,6 +244,8 @@ def calibration_report(y, p, bins=10):
                mce_quantile=mce(y, p, bins, quantile=True), log_loss=log_loss(y, p), auc=auc(y, p))
     out.update(brier_decomposition(y, p, bins))
     out.update(calibration_intercept_slope(y, p))
+    hl = hosmer_lemeshow(y, p, 10, external=True)
+    out.update(hl=hl["statistic"], hl_p=hl["p_value"])
     return out
 
 
@@ -264,6 +269,106 @@ def metrics_demo(seed=0, n=25_000):
     cases = dict(true_probability=sigmoid(z_true), over_confident=sigmoid(2 * z_true),
                  under_confident=sigmoid(0.5 * z_true), shifted_base_rate=sigmoid(z_true - 0.7))
     return y, cases, {k: calibration_report(y, p) for k, p in cases.items()}
+
+
+def hosmer_lemeshow(y, p, groups=10, external=False):
+    """Hosmer-Lemeshow goodness-of-fit test (1980).
+
+    Sort by p, cut into `groups` groups of (about) equal size, and compare observed with expected counts of events
+    and non-events in each group:  H = sum_g (O_g - E_g)^2 / (E_g (1 - E_g / n_g)),  E_g = sum of p in group g.
+    Under H0 (the model's probabilities are right) H ~ chi2 with groups - 2 df when the model was fit on these same
+    data (Hosmer & Lemeshow's simulations), and groups df on independent validation data (nothing was estimated)."""
+    from scipy.stats import chi2
+
+    y, p = np.asarray(y, float), np.asarray(p, float)
+    order = np.argsort(p, kind="mergesort")
+    idx = np.empty(len(p), int)
+    idx[order] = np.arange(len(p)) * groups // len(p)
+    n = np.bincount(idx, minlength=groups)
+    o = np.bincount(idx, y, groups)
+    e = np.bincount(idx, p, groups)
+    h = np.sum((o - e) ** 2 / (e * (1 - e / n)))
+    df = groups if external else groups - 2
+    return dict(statistic=h, df=df, p_value=chi2.sf(h, df), observed=o, expected=e, n=n)
+
+
+def hl_vs_groups(y, p, groups=(5, 8, 10, 12, 15, 20, 30), external=True):
+    """The same data can pass at one number of groups and fail at another."""
+    return {g: hosmer_lemeshow(y, p, g, external)["p_value"] for g in groups}
+
+
+def hl_groups_demo(n=1500, seed=0):
+    """One sample from a mildly over-confident model (true logit = 0.85 x the model's), tested at several group counts."""
+    rng = np.random.default_rng(seed)
+    z = rng.normal(-0.5, 1.5, n)
+    y = (rng.random(n) < sigmoid(0.85 * z)).astype(float)
+    return hl_vs_groups(y, sigmoid(z)), calibration_intercept_slope(y, sigmoid(z))["p_joint"]
+
+
+def gof_power(sizes=(500, 2000, 10_000, 50_000), reps=200, seed=0):
+    """Share of rejections at 5% for a mildly over-confident model (true logit = 0.85 x the model's) and for a
+    calibrated one: goodness-of-fit tests answer "is the misfit detectable", which grows with n."""
+    rng = np.random.default_rng(seed)
+    out = {}
+    for n in sizes:
+        rej = np.zeros((reps, 4))
+        for r in range(reps):
+            z = rng.normal(-0.5, 1.5, n)
+            y = (rng.random(n) < sigmoid(0.85 * z)).astype(float)
+            y_ok = (rng.random(n) < sigmoid(z)).astype(float)
+            rej[r] = (hosmer_lemeshow(y, sigmoid(z), external=True)["p_value"] < 0.05,
+                      calibration_intercept_slope(y, sigmoid(z))["p_joint"] < 0.05,
+                      hosmer_lemeshow(y_ok, sigmoid(z), external=True)["p_value"] < 0.05,
+                      calibration_intercept_slope(y_ok, sigmoid(z))["p_joint"] < 0.05)
+        out[n] = dict(zip(["hl_misfit", "cox_misfit", "hl_calibrated", "cox_calibrated"], rej.mean(0)))
+    return out
+
+
+def misspecified_logistic(n=5000, seed=0):
+    """In-sample goodness of fit, the use HL was designed for: logistic regression on x when the truth has x^2.
+    The fitted model is calibrated in the large by construction (the score equations force sum p = sum y), so only a
+    test that looks across the range of p sees the missing curvature."""
+    rng = np.random.default_rng(seed)
+    x = rng.normal(0, 1, n)
+    y = (rng.random(n) < sigmoid(-0.5 + x + 0.8 * x ** 2 - 0.8)).astype(float)
+    out = {}
+    for name, X in [("linear (misspecified)", x[:, None]), ("with x^2 (correct)", np.column_stack([x, x ** 2]))]:
+        w = np.zeros(X.shape[1] + 1)
+        Xb = np.column_stack([X, np.ones(n)])
+        for _ in range(50):                                      # Newton for the MLE
+            q = sigmoid(Xb @ w)
+            w -= np.linalg.solve(Xb.T @ (Xb * (q * (1 - q))[:, None]), Xb.T @ (q - y))
+        q = sigmoid(Xb @ w)
+        out[name] = dict(hl=hosmer_lemeshow(y, q, 10), cox=calibration_intercept_slope(y, q), mean_p=q.mean(),
+                         mean_y=y.mean())
+    return out
+
+
+def gof_vs_two_sample(n=20_000, seed=0):
+    """Goodness of fit and two-sample tests answer different questions. A model fit on reference data (x ~ N(0,1),
+    P(y | x) = sigmoid(x - 1)) is scored on three new samples:
+      covariate shift:  x ~ N(1, 1), same P(y | x)       -> the inputs changed, the model is still right
+      concept drift:    x ~ N(0, 1), P(y | x) = sigmoid(0.4 x - 0.2) -> the inputs did not change, the model is wrong
+      no change.
+    KS compares the two samples of x (two-sample); HL and Cox compare y with the model's p on the new sample (GOF)."""
+    from scipy.stats import ks_2samp
+
+    rng = np.random.default_rng(seed)
+    x_ref = rng.normal(0, 1, n)
+    model = lambda x: sigmoid(x - 1)
+    scen = dict(no_change=(0.0, lambda x: sigmoid(x - 1)),
+                covariate_shift=(1.0, lambda x: sigmoid(x - 1)),
+                concept_drift=(0.0, lambda x: sigmoid(0.4 * x - 0.2)))
+    out = {}
+    for name, (shift, truth) in scen.items():
+        x = rng.normal(shift, 1, n)
+        y = (rng.random(n) < truth(x)).astype(float)
+        p = model(x)
+        cs = calibration_intercept_slope(y, p)
+        out[name] = dict(ks_p=ks_2samp(x_ref, x).pvalue, hl_p=hosmer_lemeshow(y, p, external=True)["p_value"],
+                         cox_p=cs["p_joint"], slope=cs["slope"], citl=cs["intercept_in_the_large"],
+                         auc=auc(y, p), mean_p=p.mean(), mean_y=y.mean())
+    return out
 
 
 # ------------------------------------------------------------------ synthetic distortions with a known truth
@@ -527,7 +632,7 @@ def main():
 
     print("\n5. Calibration checks on forecasts with a known truth (25,000 cases, 10 bins)")
     keys = ["auc", "ece", "ece_quantile", "mce", "mce_quantile", "brier", "reliability", "resolution", "uncertainty",
-            "within_bin", "slope", "intercept_in_the_large", "lr_joint", "p_joint"]
+            "within_bin", "slope", "intercept_in_the_large", "lr_joint", "p_joint", "hl", "hl_p"]
     _, _, rep = metrics_demo()
     for k, r in rep.items():
         print(f"   {k:18s} " + "  ".join(f"{a} {r[a]:.4g}" for a in keys))
@@ -540,6 +645,20 @@ def main():
     print("\n7. ECE vs. number of bins for the TRUE probability (equal-width, equal-count)")
     for b, (e1, e2) in ece_vs_bins(y, cases["true_probability"]).items():
         print(f"   bins {b:3d}: {e1:.4f}  {e2:.4f}")
+
+    print("\n8. Goodness of fit")
+    for k, r in misspecified_logistic().items():
+        print(f"   in-sample logistic {k:22s} HL {r['hl']['statistic']:.1f} on {r['hl']['df']} df, "
+              f"p {r['hl']['p_value']:.3g}; Cox slope {r['cox']['slope']:.3f} p {r['cox']['p_joint']:.3g}; mean p {r['mean_p']:.4f} vs mean y {r['mean_y']:.4f}")
+    pv, cox = hl_groups_demo()
+    print("   one sample, n=1500, slope-0.85 model: HL p-value by number of groups",
+          {g: round(float(v), 3) for g, v in pv.items()}, f"; Cox p {cox:.3g}")
+    print("   rejection rate at 5% (200 repeats): HL / Cox for a slope-0.85 model, HL / Cox for a calibrated one")
+    for n, r in gof_power().items():
+        print(f"     n={n:6d}  " + "  ".join(f"{a} {b:.2f}" for a, b in r.items()))
+    print("\n9. Goodness of fit vs. two-sample test")
+    for k, r in gof_vs_two_sample().items():
+        print(f"   {k:16s} " + "  ".join(f"{a} {b:.3g}" for a, b in r.items()))
 
     if "--plot" in sys.argv:
         plot_all(os.path.join(os.path.dirname(os.path.abspath(__file__)), "figures"))
