@@ -29,7 +29,7 @@ data will be. Three questions decide whether it was:
   user, document): the same entity must not sit on both sides. **Forward-in-time** split when the model will predict
   the future: train on the past, validate on a later window, ideally with a gap.
 - **Is the metric the decision?** Accuracy hides class imbalance. **AUC** measures ranking only and is blind to
-  calibration. **Log loss / Brier score** measure calibrated probabilities. Precision / recall at the operating
+  calibration. **Log loss / Brier score** measure calibrated probabilities ([how to check calibration](calibration-platt-vs-isotonic.md#checking-a-models-calibration-the-metrics)). Precision / recall at the operating
   threshold measures the actual decision. Report uncertainty (bootstrap or a binomial interval), not one number.
 - **Was the test set used once?** Each look that changes the model turns test data into validation data
   ([00](../00-learning-fundamentals/), optimization bias). Public benchmarks reused for years suffer from the same
@@ -102,7 +102,7 @@ care about?* Only an experiment on real traffic answers it.
 | [`leakage.py`](leakage.py) | feature selection outside vs. inside CV on random labels; a target-leaking feature; random vs. forward split on a drifting time series |
 | [`skew.py`](skew.py) | a fraud model with a batch and an online feature pipeline; unit, imputation and staleness bugs; feature-parity checks and PSI; real population drift for contrast |
 | [`online.py`](online.py) | two-proportion z-test and sample size; power by simulation; peeking in A/A tests; naive replay vs. IPS off-policy evaluation |
-| [`calibration.py`](calibration.py) | Platt scaling (Newton) and isotonic regression (PAV) from scratch; known distortions, learning curves, ties, naive Bayes and random forest. Write-up with figures: [Platt vs. isotonic](calibration-platt-vs-isotonic.md) |
+| [`calibration.py`](calibration.py) | Platt scaling (Newton) and isotonic regression (PAV) from scratch; known distortions, learning curves, ties, naive Bayes and random forest; calibration checks (reliability diagram, ECE / MCE, Brier decomposition, calibration intercept and slope). Write-up with figures: [Platt vs. isotonic](calibration-platt-vs-isotonic.md) |
 
 ```bash
 python 20-evaluation/leakage.py      # about 1 s

@@ -627,3 +627,22 @@ def test_platt_and_isotonic_calibration():
     assert t["sigmoidal"]["platt"]["log_loss"] < t["sigmoidal"]["isotonic"]["log_loss"]
     assert t["plateau"]["isotonic"]["log_loss"] < t["plateau"]["platt"]["log_loss"] - 0.02
     assert t["plateau"]["isotonic"]["ece"] < 0.04 < t["plateau"]["platt"]["ece"]
+
+
+def test_calibration_checks():
+    cb = load("20-evaluation", "calibration")
+    rng = np.random.default_rng(0)
+    p = rng.choice([0.1, 0.3, 0.6, 0.9], 4000)                     # few distinct values: Murphy is exact
+    y = (rng.random(4000) < np.clip(p + 0.05, 0, 1)).astype(float)
+    d = cb.brier_decomposition(y, p)
+    assert abs(d["within_bin"]) < 1e-12
+    assert np.isclose(d["reliability"] - d["resolution"] + d["uncertainty"], cb.brier(y, p))
+    d10 = cb.brier_decomposition(y, rng.random(4000), bins=10)
+    assert np.isclose(d10["reliability"] - d10["resolution"] + d10["uncertainty"] + d10["within_bin"], d10["brier"])
+    _, _, rep = cb.metrics_demo(seed=1)
+    assert abs(rep["true_probability"]["slope"] - 1) < 0.05 and rep["true_probability"]["p_joint"] > 0.01
+    assert abs(rep["over_confident"]["slope"] - 0.5) < 0.03 and abs(rep["under_confident"]["slope"] - 2) < 0.1
+    assert abs(rep["shifted_base_rate"]["intercept_in_the_large"] - 0.7) < 0.05
+    for k in ("over_confident", "under_confident", "shifted_base_rate"):
+        assert rep[k]["ece"] > 5 * rep["true_probability"]["ece"]
+        assert rep[k]["mce"] >= rep[k]["ece"] and rep[k]["p_joint"] < 1e-6

@@ -15,7 +15,9 @@ Experiments (run `python 20-evaluation/calibration.py`, about 10 s; add `--plot`
    rule comes from;
 3. ties: isotonic turns a continuous score into a few levels, which can lower AUC; Platt never changes the ranking;
 4. two real models on the same data: Gaussian naive Bayes (over-confident) and a random forest (under-confident at
-   the extremes), before and after each calibrator.
+   the extremes), before and after each calibrator;
+5-7. calibration checks (`calibration_report`): ECE and MCE, the Murphy Brier decomposition, and the logistic
+   recalibration intercept / slope test, on forecasts with a known truth and on the real models; ECE vs. bin count.
 """
 from __future__ import annotations
 
@@ -156,6 +158,112 @@ def reliability(y, p, bins=10, quantile=False):
     n = np.bincount(idx, minlength=bins)
     keep = n > 0
     return (np.bincount(idx, p, bins)[keep] / n[keep], np.bincount(idx, y, bins)[keep] / n[keep], n[keep])
+
+
+def _bin_index(p, bins, quantile):
+    if quantile:
+        return np.searchsorted(np.quantile(p, np.linspace(0, 1, bins + 1)[1:-1]), p, side="right")
+    return np.minimum((p * bins).astype(int), bins - 1)
+
+
+def mce(y, p, bins=15, quantile=False):
+    """Maximum calibration error: the worst |mean(y_b) - mean(p_b)| over non-empty bins (unweighted, so a bin of
+    three cases counts as much as a bin of three thousand)."""
+    idx = _bin_index(p, bins, quantile)
+    n = np.bincount(idx, minlength=bins)
+    keep = n > 0
+    gap = np.abs(np.bincount(idx, y, bins)[keep] - np.bincount(idx, p, bins)[keep]) / n[keep]
+    return gap.max()
+
+
+def brier_decomposition(y, p, bins=None):
+    """Murphy (1973): Brier = reliability - resolution + uncertainty.
+
+    reliability  = sum_k (n_k/N) (pbar_k - ybar_k)^2   calibration error, 0 is best
+    resolution   = sum_k (n_k/N) (ybar_k - ybar)^2      how far the groups' event rates spread from the base rate
+    uncertainty  = ybar (1 - ybar)                       the Brier score of always predicting the base rate
+
+    The identity is exact when the groups are the distinct forecast values (`bins=None`). With bins, forecasts that
+    differ inside a bin leave a remainder, returned as `within_bin` (Stephenson et al. 2008), so that
+    brier = reliability - resolution + uncertainty + within_bin always holds."""
+    y, p = np.asarray(y, float), np.asarray(p, float)
+    if bins is None:
+        _, idx = np.unique(p, return_inverse=True)
+    else:
+        idx = _bin_index(p, bins, quantile=False)
+    n = np.bincount(idx)
+    keep = n > 0
+    pk = np.bincount(idx, p)[keep] / n[keep]
+    yk = np.bincount(idx, y)[keep] / n[keep]
+    w = n[keep] / len(y)
+    ybar = y.mean()
+    rel, res, unc = np.sum(w * (pk - yk) ** 2), np.sum(w * (yk - ybar) ** 2), ybar * (1 - ybar)
+    b = brier(y, p)
+    return dict(brier=b, reliability=rel, resolution=res, uncertainty=unc, within_bin=b - (rel - res + unc))
+
+
+def calibration_intercept_slope(y, p):
+    """Logistic recalibration (Cox 1958): logit P(y = 1 | p) = alpha + beta * logit(p).
+
+    - slope beta from the joint fit: 1 is ideal; < 1 means the predictions are too extreme (over-confident, typical
+      of an overfit model), > 1 too moderate.
+    - calibration-in-the-large: the intercept refit with beta fixed at 1 (logit(p) as an offset); 0 is ideal,
+      < 0 means the model predicts too many events on average.
+    - a likelihood-ratio test of alpha = 0, beta = 1 jointly (2 df) and of the intercept alone (1 df).
+    """
+    from scipy.stats import chi2
+
+    y = np.asarray(y, float)
+    z = logit(p)
+    joint = Platt(smooth=False).fit(z, y)
+    a = logit(np.clip(y.mean(), EPS, 1 - EPS)) - logit(np.clip(np.mean(sigmoid(z)), EPS, 1 - EPS))
+    for _ in range(50):                                          # 1-D Newton for the intercept with offset z
+        q = sigmoid(a + z)
+        step = np.sum(q - y) / max(np.sum(q * (1 - q)), 1e-12)
+        a -= step
+        if abs(step) < 1e-12:
+            break
+
+    def nll(q):
+        q = np.clip(q, 1e-15, 1 - 1e-15)
+        return -np.sum(y * np.log(q) + (1 - y) * np.log(1 - q))
+
+    base, cil, full = nll(sigmoid(z)), nll(sigmoid(a + z)), nll(joint.predict(z))
+    lr_joint, lr_int = 2 * (base - full), 2 * (base - cil)
+    return dict(slope=joint.a, intercept_joint=joint.b, intercept_in_the_large=a,
+                lr_joint=lr_joint, p_joint=chi2.sf(lr_joint, 2), lr_intercept=lr_int, p_intercept=chi2.sf(lr_int, 1))
+
+
+def calibration_report(y, p, bins=10):
+    """Every calibration check in one dict: ECE and MCE (equal-width and equal-count), the Brier decomposition
+    (10 equal-width bins) and the logistic intercept / slope test."""
+    out = dict(ece=ece(y, p, bins), ece_quantile=ece_quantile(y, p, bins), mce=mce(y, p, bins),
+               mce_quantile=mce(y, p, bins, quantile=True), log_loss=log_loss(y, p), auc=auc(y, p))
+    out.update(brier_decomposition(y, p, bins))
+    out.update(calibration_intercept_slope(y, p))
+    return out
+
+
+def ece_quantile(y, p, bins=15):
+    idx = _bin_index(p, bins, quantile=True)
+    return np.abs(np.bincount(idx, y, bins) - np.bincount(idx, p, bins)).sum() / len(y)
+
+
+def ece_vs_bins(y, p, bin_counts=(5, 10, 15, 20, 50, 100)):
+    """ECE depends on the binning: more bins mean fewer cases per bin and a larger noise floor."""
+    return {b: (ece(y, p, b), ece_quantile(y, p, b)) for b in bin_counts}
+
+
+def metrics_demo(seed=0, n=25_000):
+    """The checks on four forecasts with a known truth, so each one's verdict can be compared with the answer:
+    the true probability, an over-confident model (logit doubled), an under-confident one (logit halved) and a
+    model whose base rate is off (logit shifted by -0.7). All four have the same AUC."""
+    rng = np.random.default_rng(seed)
+    z_true = rng.normal(-0.5, 1.5, n)
+    y = (rng.random(n) < sigmoid(z_true)).astype(float)
+    cases = dict(true_probability=sigmoid(z_true), over_confident=sigmoid(2 * z_true),
+                 under_confident=sigmoid(0.5 * z_true), shifted_base_rate=sigmoid(z_true - 0.7))
+    return y, cases, {k: calibration_report(y, p) for k, p in cases.items()}
 
 
 # ------------------------------------------------------------------ synthetic distortions with a known truth
@@ -352,6 +460,47 @@ def plot_all(folder, seed=0):
     plt.close(fig)
 
 
+    # 4. the four known forecasts: what each check says
+    y, cases, rep = metrics_demo(seed)
+    fig, axes = plt.subplots(1, 2, figsize=(10, 5.6), gridspec_kw=dict(width_ratios=[1.15, 1]))
+    ax = axes[0]
+    ax.plot([0, 1], [0, 1], color="#bbbbbb", lw=1, ls=":")
+    cols = dict(true_probability=COL["truth"], over_confident=COL["platt"], under_confident=COL["isotonic"],
+                shifted_base_rate=COL["raw"])
+    names = dict(true_probability="true probability", over_confident="over-confident (logit x 2)",
+                 under_confident="under-confident (logit x 0.5)", shifted_base_rate="base rate off (logit - 0.7)")
+    for k, prob in cases.items():
+        mp, fy, _ = reliability(y, prob, bins=10, quantile=True)
+        r = rep[k]
+        ax.plot(mp, fy, color=cols[k], lw=2, marker="o", ms=4,
+                label=f"{names[k]}: slope {r['slope']:.2f}, CITL {r['intercept_in_the_large']:+.2f}, "
+                      f"ECE {r['ece']:.3f}")
+    ax.set(xlim=(0, 1), ylim=(0, 1))
+    ax.set_title("Reliability diagram (10 equal-count bins), AUC 0.809 for all four", fontsize=10)
+    ax.set_xlabel("mean predicted probability", fontsize=9); ax.set_ylabel("observed frequency", fontsize=9)
+    ax.legend(fontsize=7.5, frameon=False, loc="upper left", bbox_to_anchor=(0, -0.14), ncol=1)
+    _style(ax)
+    ax = axes[1]
+    labels = [names[k].split(" (")[0] for k in cases]
+    x = np.arange(len(cases))
+    for j, (part, sign, c) in enumerate([("reliability", 1, COL["isotonic"]), ("resolution", -1, COL["platt"])]):
+        vals = np.array([rep[k][part] for k in cases])
+        ax.bar(x + (j - 0.5) * 0.36, vals, 0.34, color=c, label=part + (" (subtracted)" if sign < 0 else ""))
+        for xi, v in zip(x, vals):
+            ax.annotate(f"{v:.3f}", (xi + (j - 0.5) * 0.36, v), xytext=(0, 2), textcoords="offset points",
+                        ha="center", fontsize=7, color=COL["text"])
+    ax.set_xticks(x, labels, fontsize=8)
+    ax.set_title("Brier = reliability - resolution + uncertainty (0.242)", fontsize=10)
+    ax.set_ylabel("component of the Brier score", fontsize=9)
+    ax.set_ylim(0, 0.085)
+    ax.legend(fontsize=7.5, frameon=False, loc="upper center", ncol=2)
+    _style(ax)
+    ax.grid(axis="x", visible=False)
+    fig.suptitle("Same ranking, different calibration: what each check reports", fontsize=11)
+    fig.tight_layout()
+    fig.savefig(os.path.join(folder, "calibration_metrics.png"), dpi=150)
+    plt.close(fig)
+
 # ------------------------------------------------------------------ report
 def main():
     np.set_printoptions(precision=4, suppress=True)
@@ -375,6 +524,22 @@ def main():
         print(f"   {name}")
         for k, m in r["metrics"].items():
             print(f"     {k:9s} " + "  ".join(f"{a} {b:.4f}" for a, b in m.items()))
+
+    print("\n5. Calibration checks on forecasts with a known truth (25,000 cases, 10 bins)")
+    keys = ["auc", "ece", "ece_quantile", "mce", "mce_quantile", "brier", "reliability", "resolution", "uncertainty",
+            "within_bin", "slope", "intercept_in_the_large", "lr_joint", "p_joint"]
+    _, _, rep = metrics_demo()
+    for k, r in rep.items():
+        print(f"   {k:18s} " + "  ".join(f"{a} {r[a]:.4g}" for a in keys))
+    print("\n6. The same checks on the real models' test predictions")
+    for name, r in real_models().items():
+        for k, p in r["probs"].items():
+            c = calibration_report(r["y"], p)
+            print(f"   {name:13s} {k:9s} " + "  ".join(f"{a} {c[a]:.4g}" for a in keys))
+    y, cases, _ = metrics_demo()
+    print("\n7. ECE vs. number of bins for the TRUE probability (equal-width, equal-count)")
+    for b, (e1, e2) in ece_vs_bins(y, cases["true_probability"]).items():
+        print(f"   bins {b:3d}: {e1:.4f}  {e2:.4f}")
 
     if "--plot" in sys.argv:
         plot_all(os.path.join(os.path.dirname(os.path.abspath(__file__)), "figures"))

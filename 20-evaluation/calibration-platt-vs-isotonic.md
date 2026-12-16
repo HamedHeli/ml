@@ -1,4 +1,4 @@
-# Platt scaling vs. isotonic regression: graphical and practical comparison
+# Platt scaling vs. isotonic regression: graphical and practical comparison, and how to check calibration
 
 **Beyond the slides; builds on CPSC 340 L18–L19 (linear classifiers, logistic loss) and CPSC 440 lecture 4** ·
 [back to 20 Evaluation](README.md)
@@ -149,18 +149,140 @@ set**, not on the calibration set itself.
    changes (label shift; see the drift material in this folder), calibration is the first thing to break, while AUC
    may stay fine. Monitor mean predicted vs. observed rate, and refit the calibrator on recent labelled data; that is
    much cheaper than retraining the model.
-6. **Report it properly.** Reliability diagram with equal-count bins, ECE, and log loss or Brier score with a
-   bootstrap interval. ECE depends on the binning, so quote the number of bins.
+6. **Report it properly**: see [the checks below](#checking-a-models-calibration-the-metrics).
 
-## Measuring calibration
+## Checking a model's calibration: the metrics
 
-- **Reliability diagram**: bin by predicted probability, plot the mean prediction against the observed frequency.
-  Equal-width bins leave some bins nearly empty when scores cluster; equal-count bins (used in the real-model figure)
-  avoid that.
-- **ECE** `= Σ_b (n_b/n) |ȳ_b − p̄_b|`: easy to read, but depends on the bins and is biased upward on small test
-  sets (the true probability scores 0.003, not 0, above).
-- **Log loss and Brier score** are proper scoring rules: both are minimised by the true probability, both mix
-  calibration and sharpness. Brier decomposes into reliability − resolution + uncertainty (Murphy 1973).
+Calibration checks compare the predicted probability with the observed event rate. None of them measures ranking:
+in the figure below all four forecasts have **the same AUC (0.809)**, because each is a monotone transform of the same
+score, yet only one is calibrated. Code: `calibration_report(y, p)` in [`calibration.py`](calibration.py) returns
+every number below (experiments 5–7).
+
+![Reliability diagram and Brier decomposition for four forecasts with a known truth](figures/calibration_metrics.png)
+
+The four forecasts: the **true probability** `p = σ(z)` on 25,000 cases with `z ~ N(−0.5, 1.5²)`, an
+**over-confident** model `σ(2z)`, an **under-confident** one `σ(z/2)` and one with the **base rate off** `σ(z − 0.7)`.
+
+### 1. Reliability diagram (calibration curve)
+
+Bin the predictions, and for each bin plot the mean predicted probability (x) against the observed event rate (y).
+A calibrated model lies on the 45° diagonal.
+
+- **Reading it.** Below the diagonal at high `p` and above it at low `p` (a curve flatter than the diagonal): the
+  model is **over-confident**, its probabilities are too extreme (blue). Steeper than the diagonal: **under-confident**
+  (orange). Shifted up or down everywhere: the **base rate** is wrong (green, which predicts too few events).
+- **Bins.** **Equal-width** bins (`[0, 0.1), [0.1, 0.2), …`) are easy to read but leave bins nearly empty when the
+  scores cluster, and an empty-ish bin is pure noise. **Equal-count** (quantile) bins give every point the same
+  precision; the figures here use them. Show the number of cases per bin (a histogram under the plot, or point size),
+  and add bootstrap bands if decisions depend on it.
+- **Smooth alternative.** A LOESS or spline fit of `y` on `p` (the "smoothed calibration curve" of the clinical
+  prediction literature, Austin & Steyerberg 2014) avoids choosing bins.
+
+### 2. ECE and MCE
+
+With bins `B_1, …, B_M`, `acc(B_m)` = the observed event rate in bin `m` and `conf(B_m)` = its mean predicted
+probability (the names come from multi-class top-label calibration, Guo et al. 2017; in the binary case they are the
+y and x of the reliability diagram):
+
+- **ECE** `= Σ_m (|B_m| / n) · |acc(B_m) − conf(B_m)|`: the weighted mean vertical distance to the diagonal.
+- **MCE** `= max_m |acc(B_m) − conf(B_m)|`: the worst bin, unweighted. Relevant when any region of the scale is
+  used for high-stakes decisions, but very noisy because a bin of 20 cases counts as much as a bin of 20,000.
+
+| forecast | ECE (equal-width) | ECE (equal-count) | MCE (equal-width) |
+| --- | ---: | ---: | ---: |
+| true probability | 0.006 | 0.006 | 0.015 |
+| over-confident | 0.102 | 0.102 | 0.137 |
+| under-confident | 0.097 | 0.097 | 0.143 |
+| base rate off | 0.113 | 0.113 | 0.177 |
+
+**ECE depends on the binning and is biased upward.** For the *true* probability, which has zero calibration error by
+construction, ECE grows with the number of bins because each bin has fewer cases and its noise does not average out:
+
+| bins | 5 | 10 | 15 | 20 | 50 | 100 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ECE of the true probability (25,000 cases) | 0.005 | 0.006 | 0.009 | 0.008 | 0.014 | 0.019 |
+
+So quote the number and type of bins, compare models only with the same binning and test set, and treat an ECE near
+this noise floor as "calibrated within the noise." ECE also lets errors in opposite directions inside one bin cancel.
+
+### 3. Brier score decomposition
+
+The Brier score `(1/N) Σ (p_i − y_i)²` is a proper scoring rule. Murphy (1973) splits it, over groups `k` of
+forecasts with `n_k` cases, mean forecast `p̄_k`, event rate `ȳ_k`, and overall rate `ȳ`:
+
+```
+Brier = reliability − resolution + uncertainty
+reliability = Σ_k (n_k/N) (p̄_k − ȳ_k)²     calibration error: 0 is best
+resolution  = Σ_k (n_k/N) (ȳ_k − ȳ)²       how much the groups' event rates differ from the base rate: higher is better
+uncertainty = ȳ (1 − ȳ)                    fixed by the data: the Brier score of always predicting ȳ
+```
+
+- **Reliability** is the calibration part (it is a squared, weighted ECE). **Resolution** is the discrimination
+  part: a model that always predicts the base rate is perfectly calibrated (reliability 0) and useless
+  (resolution 0). **Uncertainty** does not depend on the model, so it only sets the scale: `1 − Brier/uncertainty`
+  is the **Brier skill score**.
+- In the figure, the four forecasts have almost the same resolution (0.066–0.068: same ranking, same information)
+  and differ only in reliability (0.000 vs. 0.011–0.015). That is the separation of ranking from probability accuracy
+  the decomposition is for.
+- The identity is exact when the groups are the distinct forecast values. With bins, forecasts that differ inside a
+  bin leave a small remainder (Stephenson et al. 2008); `brier_decomposition` returns it as `within_bin`
+  (here about −0.001, against a Brier score of 0.17–0.19).
+- **Recalibration can only reduce reliability.** A monotone recalibration keeps the ranking, so resolution moves
+  little; for naive Bayes, isotonic took reliability from 0.047 to 0.001 and resolution only from 0.065 to 0.073.
+
+### 4. Logistic recalibration: calibration intercept and slope
+
+Fit a logistic regression of the outcome on the logit of the prediction (Cox 1958):
+
+```
+logit P(y = 1 | p̂) = α + β · logit(p̂)
+```
+
+A calibrated model has `α = 0, β = 1`. This is the Platt map, used as a test instead of a fix.
+
+- **Calibration slope** `β` (from the joint fit). `β < 1`: predictions too extreme, **over-confident**, the usual
+  sign of an overfit model; `β > 1`: too moderate, under-confident. Recovered here: 0.49 for the `logit × 2` model
+  (truth 0.5), 1.96 for `logit × 0.5` (truth 2), 0.98 for the true probability.
+- **Calibration-in-the-large (CITL)**: refit the intercept with `β` fixed at 1 (`logit p̂` as an offset). It asks
+  whether the average prediction matches the average outcome. `α > 0` means the model predicts **too few** events;
+  `< 0`, too many. Recovered: +0.69 for the `logit − 0.7` model (truth +0.7), −0.01 for the true probability. (The
+  intercept of the joint fit is not CITL: it depends on where `logit p̂ = 0` sits relative to the data.)
+- **Test.** A likelihood-ratio test of `α = 0, β = 1` jointly (2 df) or of the intercept alone (1 df). The true
+  probability gives LR 2.5, p = 0.29; each distorted model gives LR > 1,600.
+- **Large samples reject small misfits.** On 25,000 test cases the joint test rejects even the recalibrated models
+  (random forest after Platt: slope 0.98, CITL +0.08, p = 0.001). Report the estimates of `α` and `β` with
+  confidence intervals, and judge whether the size of the miscalibration matters, rather than relying on the p-value.
+  The Hosmer–Lemeshow test has the same problem and also depends on the bins.
+- This is the standard check for clinical prediction models (Van Calster et al. 2016, 2019: "weak calibration" means
+  `α = 0, β = 1`; "moderate" means the calibration curve is on the diagonal).
+
+### The checks on the two real models (25,000 test cases, 10 bins)
+
+| model | calibration | AUC | ECE | MCE | Brier reliability | resolution | slope | CITL |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| naive Bayes | none | 0.808 | 0.208 | 0.353 | 0.047 | 0.065 | **0.23** | **+1.63** |
+| | Platt | 0.808 | 0.038 | 0.141 | 0.003 | 0.070 | 0.95 | +0.03 |
+| | isotonic | 0.809 | 0.023 | 0.053 | 0.001 | 0.073 | 0.91 | +0.04 |
+| random forest | none | 0.961 | 0.032 | 0.103 | 0.002 | 0.186 | **1.20** | +0.04 |
+| | Platt | 0.961 | 0.011 | 0.066 | 0.0005 | 0.186 | 0.98 | +0.08 |
+| | isotonic | 0.961 | 0.011 | 0.068 | 0.0003 | 0.186 | 0.96 | +0.09 |
+
+The slope gives the diagnosis in one number: naive Bayes is badly over-confident (0.23), the forest mildly
+under-confident (1.20), matching the reliability diagrams above. The naive Bayes CITL of +1.63 is not only its base
+rate (mean prediction 0.40 against an event rate of 0.50): with a slope this far from 1, forcing `β = 1` leaves the
+intercept to absorb the misfit, so read CITL as a clean summary only once the slope is near 1. The isotonic slope of
+0.91 is partly its exact 0/1 outputs (0.8% of cases), but it is still 0.92 without them: a step function is not
+linear in logit space, so one slope summarises it only roughly.
+
+### Which checks to report
+
+1. A **reliability diagram** with equal-count bins and the count per bin, on a held-out test set.
+2. **Calibration slope and CITL** with confidence intervals: the most informative two numbers, and they say which
+   way the model is wrong.
+3. **Log loss or Brier score** (proper scores, with a bootstrap interval), plus the Brier decomposition to show how
+   much is calibration and how much is discrimination.
+4. **ECE** (and MCE where the worst region matters), with the binning stated.
+5. **AUC separately**, for ranking. None of the above replaces it, and it replaces none of them.
 
 ## References
 
@@ -171,4 +293,12 @@ set**, not on the calibration set itself.
 - C. Guo, G. Pleiss, Y. Sun, K. Weinberger (2017). *On calibration of modern neural networks.* ICML.
 - M. Kull, T. Silva Filho, P. Flach (2017). *Beta calibration.* AISTATS.
 - V. Vovk, I. Petej (2014). *Venn–Abers predictors.* UAI.
+- A. H. Murphy (1973). *A new vector partition of the probability score.* J. Applied Meteorology.
+- D. R. Cox (1958). *Two further applications of a model for binary regression.* Biometrika.
+- D. B. Stephenson, C. A. S. Coelho, I. T. Jolliffe (2008). *Two extra components in the Brier score decomposition.*
+  Weather and Forecasting.
+- P. C. Austin, E. W. Steyerberg (2014). *Graphical assessment of internal and external calibration of logistic
+  regression models by using loess smoothers.* Statistics in Medicine.
+- B. Van Calster et al. (2016). *A calibration hierarchy for risk models was defined: from utopia to empirical data.*
+  J. Clinical Epidemiology; and (2019) *Calibration: the Achilles heel of predictive analytics.* BMC Medicine.
 - scikit-learn user guide, *Probability calibration* (`CalibratedClassifierCV`, `calibration_curve`).
