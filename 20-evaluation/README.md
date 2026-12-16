@@ -68,6 +68,9 @@ served, caused by **the system**, not by the world. Common causes:
 **Distribution shift** (covariate shift, label shift, concept drift) is the related problem where the world changes
 and the pipeline is correct. The detectors overlap, but the fixes differ: skew is a bug to fix; drift calls for
 retraining or reweighting.
+**[Detecting distribution shift](distribution-shift-tests.md)** covers the shift types, KL / Wasserstein / PSI, and
+the tests (KS, Anderson–Darling, `χ²`, G-test, permutation, C2ST, MMD, AUC comparison), with an experiment showing
+which test catches which shift.
 
 **Prevention:** share one feature implementation between training and serving (a feature store or a single library);
 **log the features exactly as served** and train on those logs; check feature parity on a sample of requests; monitor
@@ -101,12 +104,14 @@ care about?* Only an experiment on real traffic answers it.
 | --- | --- |
 | [`leakage.py`](leakage.py) | feature selection outside vs. inside CV on random labels; a target-leaking feature; random vs. forward split on a drifting time series |
 | [`skew.py`](skew.py) | a fraud model with a batch and an online feature pipeline; unit, imputation and staleness bugs; feature-parity checks and PSI; real population drift for contrast |
+| [`shift_tests.py`](shift_tests.py) | KS, Anderson–Darling, Wasserstein-1, `χ²` and G-test, PSI, C2ST, MMD and DeLong AUC comparison from scratch; which test catches which shift; KS vs. AD power on tails; PSI under no shift ([note](distribution-shift-tests.md)) |
 | [`online.py`](online.py) | two-proportion z-test and sample size; power by simulation; peeking in A/A tests; naive replay vs. IPS off-policy evaluation |
 
 ```bash
 python 20-evaluation/leakage.py      # about 1 s
 python 20-evaluation/skew.py
 python 20-evaluation/online.py
+python 20-evaluation/shift_tests.py  # about 20 s
 ```
 
 **Leakage** (`leakage.py`)

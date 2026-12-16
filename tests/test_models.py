@@ -602,3 +602,34 @@ def test_online_evaluation():
     assert r["fixed_horizon"] < 0.07 and r["daily_peeking"] > 0.15
     r = on.ope(seed=1)
     assert abs(r["ips"] - r["true_new"]) < 0.01 < abs(r["naive"] - r["true_new"])
+
+
+def test_distribution_shift_tests():
+    from scipy import stats
+    from scipy.stats import _morestats
+    st = load("20-evaluation", "shift_tests")
+    rng = np.random.default_rng(0)
+    x, y = rng.normal(size=80), rng.normal(0.5, 1.5, size=70)
+    assert np.isclose(st.ks_statistic(x, y), stats.ks_2samp(x, y).statistic)
+    assert np.isclose(st.wasserstein1(x, y), stats.wasserstein_distance(x, y))
+    Z = np.sort(np.r_[x, y])
+    a2 = _morestats._anderson_ksamp_right([x, y], Z, np.unique(Z), 2, np.array([80, 70]), 150)
+    assert np.isclose(st.ad_statistic(x, y), a2)
+    # G = 2 N KL(p_hat || p0), and both statistics match scipy
+    O, p0 = np.array([30, 50, 20]), np.array([0.3, 0.4, 0.3])
+    r = st.chi2_and_g(O, p0)
+    assert np.isclose(r["g"], 2 * O.sum() * st.kl(O / O.sum(), p0))
+    assert np.isclose(r["chi2"], stats.chisquare(O, O.sum() * p0).statistic)
+    assert np.isclose(r["g"], stats.power_divergence(O, O.sum() * p0, lambda_="log-likelihood").statistic)
+    # PSI is the symmetrised KL of the binned distributions
+    a, e = rng.normal(0.3, 1, 2000), rng.normal(size=2000)
+    edges = np.quantile(e, np.linspace(0, 1, 11)); edges[0], edges[-1] = -np.inf, np.inf
+    pa, pe = np.histogram(a, edges)[0] / 2000 + 1e-6, np.histogram(e, edges)[0] / 2000 + 1e-6
+    assert np.isclose(st.psi(e, a), st.kl(pa, pe) + st.kl(pe, pa))
+    # MMD^2 near 0 under H0, clearly positive under a shift
+    X0 = rng.normal(size=(150, 2))
+    h = st.median_bandwidth(X0)
+    assert abs(st.mmd2(X0, rng.normal(size=(150, 2)), h)) < 0.02 < st.mmd2(X0, rng.normal(1, 1, (150, 2)), h)
+    # DeLong AUC equals the Mann-Whitney AUC
+    yy, s = rng.integers(0, 2, 300), rng.random(300)
+    assert np.isclose(st.delong_auc_var(yy, s)[0], st.auc(yy, s))
