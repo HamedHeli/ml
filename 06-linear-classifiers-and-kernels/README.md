@@ -96,7 +96,7 @@ python 06-linear-classifiers-and-kernels/logistic_deviance.py
 - **SGD theory**: the `O(1/√T)` rate for convex problems, `O(1/T)` with strong convexity and decreasing steps,
   variance-reduced methods (SAG, SVRG) that get linear rates on finite sums, and the adaptive methods (AdaGrad,
   Adam) that the neural-network folders use.
-- **Calibration**: SVM scores are not probabilities; Platt scaling fits a sigmoid on top.
+- **Calibration**: SVM scores are not probabilities; Platt scaling fits a sigmoid on top (vs. isotonic regression: [20](../20-evaluation/calibration-platt-vs-isotonic.md)).
 - **Multi-class reductions** beyond one-vs-all and softmax (all-pairs, error-correcting output codes) appear only in
   bonus slides; structured prediction (predicting sequences or graphs) is deferred to CRFs in
   [14](../14-graphical-models/).

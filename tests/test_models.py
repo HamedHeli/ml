@@ -602,3 +602,70 @@ def test_online_evaluation():
     assert r["fixed_horizon"] < 0.07 and r["daily_peeking"] > 0.15
     r = on.ope(seed=1)
     assert abs(r["ips"] - r["true_new"]) < 0.01 < abs(r["naive"] - r["true_new"])
+
+
+def test_platt_and_isotonic_calibration():
+    from sklearn.isotonic import IsotonicRegression
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import roc_auc_score
+    cb = load("20-evaluation", "calibration")
+    rng = np.random.default_rng(0)
+    s, y = cb.sample(cb.true_prob_plateau, 3000, rng)
+    s = np.round(s, 2)                                            # ties, which PAV must average first
+    iso = cb.Isotonic().fit(s, y)
+    ref = IsotonicRegression(out_of_bounds="clip").fit(s, y)
+    grid = np.linspace(-0.1, 1.1, 500)
+    assert np.allclose(iso.predict(grid), ref.predict(grid))
+    z = cb.logit(s)
+    pl = cb.Platt(smooth=False).fit(z, y)
+    lr = LogisticRegression(C=1e12, tol=1e-10, max_iter=1000).fit(z[:, None], y)
+    assert np.allclose([pl.a, pl.b], [lr.coef_[0, 0], lr.intercept_[0]], atol=1e-4)
+    p = iso.predict(s)
+    assert np.isclose(cb.auc(y, p), roc_auc_score(y, p))
+    # Platt wins when the distortion is a sigmoid; isotonic wins with enough data when it is not.
+    t = cb.distortion_table(n_cal=2000, n_test=50_000, seed=1)
+    assert t["sigmoidal"]["platt"]["log_loss"] < t["sigmoidal"]["isotonic"]["log_loss"]
+    assert t["plateau"]["isotonic"]["log_loss"] < t["plateau"]["platt"]["log_loss"] - 0.02
+    assert t["plateau"]["isotonic"]["ece"] < 0.04 < t["plateau"]["platt"]["ece"]
+
+
+def test_calibration_checks():
+    cb = load("20-evaluation", "calibration")
+    rng = np.random.default_rng(0)
+    p = rng.choice([0.1, 0.3, 0.6, 0.9], 4000)                     # few distinct values: Murphy is exact
+    y = (rng.random(4000) < np.clip(p + 0.05, 0, 1)).astype(float)
+    d = cb.brier_decomposition(y, p)
+    assert abs(d["within_bin"]) < 1e-12
+    assert np.isclose(d["reliability"] - d["resolution"] + d["uncertainty"], cb.brier(y, p))
+    d10 = cb.brier_decomposition(y, rng.random(4000), bins=10)
+    assert np.isclose(d10["reliability"] - d10["resolution"] + d10["uncertainty"] + d10["within_bin"], d10["brier"])
+    _, _, rep = cb.metrics_demo(seed=1)
+    assert abs(rep["true_probability"]["slope"] - 1) < 0.05 and rep["true_probability"]["p_joint"] > 0.01
+    assert abs(rep["over_confident"]["slope"] - 0.5) < 0.03 and abs(rep["under_confident"]["slope"] - 2) < 0.1
+    assert abs(rep["shifted_base_rate"]["intercept_in_the_large"] - 0.7) < 0.05
+    for k in ("over_confident", "under_confident", "shifted_base_rate"):
+        assert rep[k]["ece"] > 5 * rep["true_probability"]["ece"]
+        assert rep[k]["mce"] >= rep[k]["ece"] and rep[k]["p_joint"] < 1e-6
+
+
+def test_goodness_of_fit_vs_two_sample():
+    cb = load("20-evaluation", "calibration")
+    rng = np.random.default_rng(0)
+    p = rng.random(3000)
+    y = (rng.random(3000) < p).astype(float)
+    hl = cb.hosmer_lemeshow(y, p, 10, external=True)
+    assert hl["df"] == 10 and np.isclose(hl["observed"].sum(), y.sum()) and np.isclose(hl["expected"].sum(), p.sum())
+    # brute force: deciles of p, Pearson chi2 over events and non-events
+    order = np.argsort(p)
+    h = 0.0
+    for g in np.array_split(order, 10):
+        o, e, n = y[g].sum(), p[g].sum(), len(g)
+        h += (o - e) ** 2 / e + ((n - o) - (n - e)) ** 2 / (n - e)
+    assert np.isclose(hl["statistic"], h)
+    r = cb.misspecified_logistic(seed=1)
+    lin, quad = r["linear (misspecified)"], r["with x^2 (correct)"]
+    assert lin["hl"]["p_value"] < 1e-6 < 0.01 < quad["hl"]["p_value"]
+    assert abs(lin["cox"]["slope"] - 1) < 1e-6 and lin["cox"]["p_joint"] > 0.99   # Cox is blind in-sample
+    g = cb.gof_vs_two_sample(seed=1)
+    assert g["covariate_shift"]["ks_p"] < 1e-6 and g["covariate_shift"]["cox_p"] > 0.01
+    assert g["concept_drift"]["ks_p"] > 0.01 and g["concept_drift"]["cox_p"] < 1e-6 and g["concept_drift"]["hl_p"] < 1e-6
