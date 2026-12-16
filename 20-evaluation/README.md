@@ -102,11 +102,13 @@ care about?* Only an experiment on real traffic answers it.
 | [`leakage.py`](leakage.py) | feature selection outside vs. inside CV on random labels; a target-leaking feature; random vs. forward split on a drifting time series |
 | [`skew.py`](skew.py) | a fraud model with a batch and an online feature pipeline; unit, imputation and staleness bugs; feature-parity checks and PSI; real population drift for contrast |
 | [`online.py`](online.py) | two-proportion z-test and sample size; power by simulation; peeking in A/A tests; naive replay vs. IPS off-policy evaluation |
+| [`calibration.py`](calibration.py) | Platt scaling (Newton) and isotonic regression (PAV) from scratch; known distortions, learning curves, ties, naive Bayes and random forest. Write-up with figures: [Platt vs. isotonic](calibration-platt-vs-isotonic.md) |
 
 ```bash
 python 20-evaluation/leakage.py      # about 1 s
 python 20-evaluation/skew.py
 python 20-evaluation/online.py
+python 20-evaluation/calibration.py --plot   # about 15 s
 ```
 
 **Leakage** (`leakage.py`)
@@ -160,7 +162,8 @@ who benefit most from the new policy are under-represented among the matching ro
 - Everything in this folder except the train / validation / test protocol: leakage beyond "don't touch the test set,"
   any discussion of deployment, and online experiments.
 - **Calibration**: reliability diagrams, expected calibration error, Platt scaling and isotonic regression; why AUC
-  and calibration are separate questions (shown by the unit bug above).
+  and calibration are separate questions (shown by the unit bug above). Now covered in
+  [Platt scaling vs. isotonic regression](calibration-platt-vs-isotonic.md).
 - **Uncertainty in metrics**: bootstrap intervals, paired tests for comparing two models on one test set
   (McNemar, paired bootstrap), and the variance of cross-validation.
 - **Variance reduction in A/B tests** (CUPED: regress out a pre-experiment covariate), sequential testing, and

@@ -96,7 +96,7 @@ ensemble starts fitting the noise (its training MSE drops below the noise varian
   why AdaBoost's training margin keeps growing after training error hits zero (the margin theory of Schapire et al.).
 - **Modern gradient boosting engineering**: histogram splits (LightGBM), ordered target statistics for categorical
   features (CatBoost), early stopping on a validation set, learning-rate vs. number-of-trees trade-off.
-- Calibration: tree ensembles give poorly calibrated probabilities; Platt scaling or isotonic regression fix this.
+- Calibration: tree ensembles give poorly calibrated probabilities; Platt scaling or isotonic regression fix this (compared in [20](../20-evaluation/calibration-platt-vs-isotonic.md)).
 
 **Prerequisites to shore up**
 

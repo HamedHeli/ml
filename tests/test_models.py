@@ -602,3 +602,28 @@ def test_online_evaluation():
     assert r["fixed_horizon"] < 0.07 and r["daily_peeking"] > 0.15
     r = on.ope(seed=1)
     assert abs(r["ips"] - r["true_new"]) < 0.01 < abs(r["naive"] - r["true_new"])
+
+
+def test_platt_and_isotonic_calibration():
+    from sklearn.isotonic import IsotonicRegression
+    from sklearn.linear_model import LogisticRegression
+    from sklearn.metrics import roc_auc_score
+    cb = load("20-evaluation", "calibration")
+    rng = np.random.default_rng(0)
+    s, y = cb.sample(cb.true_prob_plateau, 3000, rng)
+    s = np.round(s, 2)                                            # ties, which PAV must average first
+    iso = cb.Isotonic().fit(s, y)
+    ref = IsotonicRegression(out_of_bounds="clip").fit(s, y)
+    grid = np.linspace(-0.1, 1.1, 500)
+    assert np.allclose(iso.predict(grid), ref.predict(grid))
+    z = cb.logit(s)
+    pl = cb.Platt(smooth=False).fit(z, y)
+    lr = LogisticRegression(C=1e12, tol=1e-10, max_iter=1000).fit(z[:, None], y)
+    assert np.allclose([pl.a, pl.b], [lr.coef_[0, 0], lr.intercept_[0]], atol=1e-4)
+    p = iso.predict(s)
+    assert np.isclose(cb.auc(y, p), roc_auc_score(y, p))
+    # Platt wins when the distortion is a sigmoid; isotonic wins with enough data when it is not.
+    t = cb.distortion_table(n_cal=2000, n_test=50_000, seed=1)
+    assert t["sigmoidal"]["platt"]["log_loss"] < t["sigmoidal"]["isotonic"]["log_loss"]
+    assert t["plateau"]["isotonic"]["log_loss"] < t["plateau"]["platt"]["log_loss"] - 0.02
+    assert t["plateau"]["isotonic"]["ece"] < 0.04 < t["plateau"]["platt"]["ece"]

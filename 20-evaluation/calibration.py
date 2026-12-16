@@ -1,0 +1,385 @@
+"""Probability calibration: Platt scaling vs. isotonic regression, from scratch.
+
+A classifier is calibrated when, among the cases it scores p, a fraction p are positive. Both methods learn a
+monotone map from the model's score s to a probability on a held-out calibration set:
+
+- Platt scaling:      p = sigmoid(a * z + b), with z = logit(s) (or a raw margin).  Two parameters, fit by Newton's
+                      method on the log loss, with Platt's smoothed targets.
+- Isotonic regression: p = the non-decreasing step function that minimises squared error, found by
+                      pool-adjacent-violators (PAV).  Any monotone shape, about as many parameters as there are blocks.
+
+Experiments (run `python 20-evaluation/calibration.py`, about 10 s; add `--plot` to redraw the figures):
+
+1. two known distortions of a true probability: one that a sigmoid can undo exactly, one that it cannot;
+2. learning curves: excess log loss vs. calibration-set size, which is where the "isotonic needs about 1000 points"
+   rule comes from;
+3. ties: isotonic turns a continuous score into a few levels, which can lower AUC; Platt never changes the ranking;
+4. two real models on the same data: Gaussian naive Bayes (over-confident) and a random forest (under-confident at
+   the extremes), before and after each calibrator.
+"""
+from __future__ import annotations
+
+import os
+import sys
+
+import numpy as np
+
+EPS = 1e-6
+
+
+# ------------------------------------------------------------------ the two calibrators
+def sigmoid(z):
+    return np.exp(-np.logaddexp(0, -z))
+
+
+def logit(p):
+    p = np.clip(p, EPS, 1 - EPS)
+    return np.log(p / (1 - p))
+
+
+class Platt:
+    """p = sigmoid(a * x + b) fit by Newton's method on the (smoothed-target) log loss.
+
+    `smooth=True` replaces the 0/1 targets with Platt's (1999) t+ = (N+ + 1) / (N+ + 2), t- = 1 / (N- + 2), a
+    Bayesian prior that keeps a and b finite when the calibration set is separable or tiny.
+    """
+
+    def __init__(self, smooth=True):
+        self.smooth = smooth
+
+    def fit(self, x, y, iters=100):
+        x, y = np.asarray(x, float), np.asarray(y, float)
+        t = y
+        if self.smooth:
+            n_pos, n_neg = y.sum(), len(y) - y.sum()
+            t = np.where(y == 1, (n_pos + 1) / (n_pos + 2), 1 / (n_neg + 2))
+        X = np.column_stack([x, np.ones_like(x)])
+
+        def loss(w):                                             # stable log(1 + e^z) - t z
+            z = X @ w
+            return np.sum(np.logaddexp(0, z) - t * z)
+
+        w = np.array([1.0, logit(np.clip(t.mean(), 0.01, 0.99))])
+        f = loss(w)
+        for _ in range(iters):
+            p = sigmoid(X @ w)
+            g = X.T @ (p - t)
+            H = X.T @ (X * (p * (1 - p))[:, None]) + 1e-12 * np.eye(2)
+            step, lr = np.linalg.solve(H, g), 1.0
+            while loss(w - lr * step) > f and lr > 1e-10:      # backtrack: plain Newton can overshoot
+                lr /= 2
+            w, f_old = w - lr * step, f
+            f = loss(w)
+            if f_old - f < 1e-12 * max(1.0, abs(f)):
+                break
+        self.a, self.b = w
+        return self
+
+    def predict(self, x):
+        return sigmoid(self.a * np.asarray(x, float) + self.b)
+
+
+def pav(y, w):
+    """Pool adjacent violators: the non-decreasing fit minimising sum w (y - f)^2, for y already in x order."""
+    vals, wts, sizes = [], [], []
+    for yi, wi in zip(y, w):
+        vals.append(yi); wts.append(wi); sizes.append(1)
+        while len(vals) > 1 and vals[-2] >= vals[-1]:          # merge equal blocks too: fewer, wider steps
+            v2, w2, s2 = vals.pop(), wts.pop(), sizes.pop()
+            vals[-1] = (vals[-1] * wts[-1] + v2 * w2) / (wts[-1] + w2)
+            wts[-1] += w2
+            sizes[-1] += s2
+    return np.repeat(vals, sizes)
+
+
+class Isotonic:
+    """Isotonic regression of y on x; predictions interpolate linearly between the fitted points and are clipped
+    outside the training range (the same conventions as sklearn's IsotonicRegression(out_of_bounds="clip"))."""
+
+    def fit(self, x, y):
+        x, y = np.asarray(x, float), np.asarray(y, float)
+        xu, inv = np.unique(x, return_inverse=True)            # average tied scores first
+        cnt = np.bincount(inv)
+        ym = np.bincount(inv, weights=y) / cnt
+        self.x_, self.y_ = xu, pav(ym, cnt)
+        return self
+
+    def predict(self, x):
+        return np.interp(np.asarray(x, float), self.x_, self.y_)
+
+    @property
+    def n_levels(self):
+        return len(np.unique(self.y_))
+
+
+# ------------------------------------------------------------------ metrics
+def log_loss(y, p):
+    p = np.clip(p, EPS, 1 - EPS)                                 # isotonic can output exactly 0 or 1
+    return -np.mean(y * np.log(p) + (1 - y) * np.log(1 - p))
+
+
+def brier(y, p):
+    return np.mean((p - y) ** 2)
+
+
+def ece(y, p, bins=15):
+    """Expected calibration error with equal-width bins: sum_b (n_b / n) |mean(y_b) - mean(p_b)|."""
+    idx = np.minimum((p * bins).astype(int), bins - 1)
+    gap = np.abs(np.bincount(idx, y, bins) - np.bincount(idx, p, bins))
+    return gap.sum() / len(y)
+
+
+def auc(y, s):
+    """Mann-Whitney AUC with tied scores counted as one half."""
+    order = np.argsort(s, kind="mergesort")
+    s_sorted = s[order]
+    ranks = np.empty(len(s))
+    i = 0
+    while i < len(s):                                            # average ranks over ties
+        j = i
+        while j + 1 < len(s) and s_sorted[j + 1] == s_sorted[i]:
+            j += 1
+        ranks[order[i:j + 1]] = (i + j) / 2 + 1
+        i = j + 1
+    n1 = y.sum(); n0 = len(y) - n1
+    return (ranks[y == 1].sum() - n1 * (n1 + 1) / 2) / (n1 * n0)
+
+
+def reliability(y, p, bins=10, quantile=False):
+    """Points of a reliability diagram: (mean predicted, observed frequency, count) per bin. Equal-width bins leave
+    some bins nearly empty when scores cluster; `quantile=True` uses equal-count bins instead."""
+    if quantile:
+        edges = np.quantile(p, np.linspace(0, 1, bins + 1)[1:-1])
+        idx = np.searchsorted(edges, p, side="right")
+    else:
+        idx = np.minimum((p * bins).astype(int), bins - 1)
+    n = np.bincount(idx, minlength=bins)
+    keep = n > 0
+    return (np.bincount(idx, p, bins)[keep] / n[keep], np.bincount(idx, y, bins)[keep] / n[keep], n[keep])
+
+
+# ------------------------------------------------------------------ synthetic distortions with a known truth
+def true_prob_sigmoidal(s):
+    """The model is over-confident by a factor 2.5 in logit space: logit(p) = logit(s) / 2.5 - 0.3.
+    Exactly a Platt map (a = 0.4, b = -0.3), so Platt is the right model here."""
+    return sigmoid(logit(s) / 2.5 - 0.3)
+
+
+def true_prob_plateau(s):
+    """A map no sigmoid can follow: p rises sharply near s = 0.6 but stays between 0.15 and 0.85 (label noise at
+    both ends, the shape a model trained on noisy labels or with a hard threshold produces)."""
+    return 0.15 + 0.7 * sigmoid((s - 0.6) / 0.04)
+
+
+def sample(truth, n, rng):
+    s = rng.beta(1.2, 1.2, n)
+    y = (rng.random(n) < truth(s)).astype(float)
+    return s, y
+
+
+def fit_both(s, y):
+    return Platt().fit(logit(s), y), Isotonic().fit(s, y)
+
+
+def predict_both(models, s):
+    pl, iso = models
+    return pl.predict(logit(s)), iso.predict(s)
+
+
+def distortion_table(n_cal=2000, n_test=200_000, seed=0):
+    rng = np.random.default_rng(seed)
+    out = {}
+    for name, truth in [("sigmoidal", true_prob_sigmoidal), ("plateau", true_prob_plateau)]:
+        s, y = sample(truth, n_cal, rng)
+        st, yt = sample(truth, n_test, rng)
+        p_pl, p_iso = predict_both(fit_both(s, y), st)
+        out[name] = {k: dict(log_loss=log_loss(yt, p), brier=brier(yt, p), ece=ece(yt, p))
+                     for k, p in [("raw", st), ("platt", p_pl), ("isotonic", p_iso), ("oracle", truth(st))]}
+    return out
+
+
+def learning_curve(truth, sizes=(50, 100, 200, 500, 1000, 2000, 5000, 20000), reps=40, n_test=50_000, seed=0):
+    """Mean excess log loss over the oracle (true probability) for each calibration-set size."""
+    rng = np.random.default_rng(seed)
+    st, yt = sample(truth, n_test, rng)
+    oracle = log_loss(yt, truth(st))
+    res = {"platt": [], "isotonic": []}
+    for n in sizes:
+        acc = np.zeros((reps, 2))
+        for r in range(reps):
+            s, y = sample(truth, n, rng)
+            p_pl, p_iso = predict_both(fit_both(s, y), st)
+            acc[r] = log_loss(yt, p_pl) - oracle, log_loss(yt, p_iso) - oracle
+        res["platt"].append(acc[:, 0]); res["isotonic"].append(acc[:, 1])
+    return np.array(sizes), {k: np.array(v) for k, v in res.items()}
+
+
+def ties_demo(n_cal=300, n_test=20_000, seed=0):
+    """Isotonic on a small calibration set collapses the score to a handful of levels; AUC of the calibrated
+    probabilities drops because many test cases now tie. Platt is strictly monotone so AUC is unchanged."""
+    rng = np.random.default_rng(seed)
+    s, y = sample(true_prob_sigmoidal, n_cal, rng)
+    st, yt = sample(true_prob_sigmoidal, n_test, rng)
+    pl, iso = fit_both(s, y)
+    p_pl, p_iso = predict_both((pl, iso), st)
+    return dict(auc_raw=auc(yt, st), auc_platt=auc(yt, p_pl), auc_isotonic=auc(yt, p_iso),
+                levels=iso.n_levels, n_cal=n_cal, exact_0_or_1=float(np.mean((p_iso == 0) | (p_iso == 1))))
+
+
+# ------------------------------------------------------------------ real models
+def real_models(seed=0):
+    """Naive Bayes and a random forest on the same data, each calibrated on a held-out set (never the training set:
+    a forest's training-set scores are near 0/1 and would teach the calibrator nothing)."""
+    from sklearn.datasets import make_classification
+    from sklearn.ensemble import RandomForestClassifier
+    from sklearn.naive_bayes import GaussianNB
+
+    X, y = make_classification(n_samples=40_000, n_features=20, n_informative=4, n_redundant=10,
+                               flip_y=0.05, class_sep=0.8, random_state=seed)
+    tr, cal, te = slice(0, 10_000), slice(10_000, 15_000), slice(15_000, None)
+    out = {}
+    for name, model in [("naive_bayes", GaussianNB()),
+                        ("random_forest", RandomForestClassifier(200, min_samples_leaf=3, n_jobs=-1,
+                                                                 random_state=seed))]:
+        model.fit(X[tr], y[tr])
+        p_te = model.predict_proba(X[te])[:, 1]
+        # Calibrate on a score that is not saturated. Naive Bayes multiplies many likelihoods, so its
+        # probabilities are often exactly 0.0 or 1.0 in floating point; its log-odds are still finite and ordered.
+        if name == "naive_bayes":
+            margin = lambda A: np.diff(model.predict_joint_log_proba(A), axis=1)[:, 0]
+        else:
+            margin = lambda A: logit(model.predict_proba(A)[:, 1])
+        z_cal, z_te = margin(X[cal]), margin(X[te])
+        pl, iso = Platt().fit(z_cal, y[cal]), Isotonic().fit(z_cal, y[cal])
+        probs = dict(raw=p_te, platt=pl.predict(z_te), isotonic=iso.predict(z_te))
+        out[name] = dict(y=y[te], probs=probs,
+                         metrics={k: dict(log_loss=log_loss(y[te], p), brier=brier(y[te], p), ece=ece(y[te], p),
+                                          auc=auc(y[te], p))
+                                  for k, p in probs.items()})
+    return out
+
+
+# ------------------------------------------------------------------ figures
+COL = dict(platt="#257de0", isotonic="#f47230", raw="#00b894", truth="#666666", text="#191919", grid="#e6e6e6")
+
+
+def _style(ax):
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    for side in ("left", "bottom"):
+        ax.spines[side].set_color("#999999")
+    ax.tick_params(colors="#666666", labelsize=8)
+    ax.grid(color=COL["grid"], lw=0.6)
+    ax.set_axisbelow(True)
+
+
+def plot_all(folder, seed=0):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    os.makedirs(folder, exist_ok=True)
+    rng = np.random.default_rng(seed)
+    grid = np.linspace(0.002, 0.998, 600)
+
+    # 1. the fitted maps against the truth
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4.4))
+    for ax, (title, truth) in zip(axes, [("Sigmoid-shaped distortion (Platt's home turf)", true_prob_sigmoidal),
+                                          ("Plateau distortion (no sigmoid fits)", true_prob_plateau)]):
+        s, y = sample(truth, 2000, rng)
+        pl, iso = fit_both(s, y)
+        mp, fy, _ = reliability(y, s, bins=20)
+        ax.plot([0, 1], [0, 1], color="#bbbbbb", lw=1, ls=":")
+        ax.scatter(mp, fy, s=22, color="#999999", zorder=3, label="observed frequency (20 bins)")
+        ax.plot(grid, truth(grid), color=COL["truth"], lw=2, ls="--", label="true map")
+        ax.plot(grid, pl.predict(logit(grid)), color=COL["platt"], lw=2, label=f"Platt (a={pl.a:.2f}, b={pl.b:.2f})")
+        ax.step(iso.x_, iso.y_, where="post", color=COL["isotonic"], lw=2,
+                label=f"isotonic ({iso.n_levels} levels)")
+        ax.set(xlim=(0, 1), ylim=(0, 1), title=title)
+        ax.title.set_fontsize(10)
+        ax.set_xlabel("model score s", fontsize=9); ax.set_ylabel("P(y = 1 | s)", fontsize=9)
+        ax.legend(fontsize=7.5, frameon=False, loc="upper left")
+        _style(ax)
+    fig.suptitle("What each calibrator can represent: 2,000 calibration points", fontsize=11)
+    fig.tight_layout()
+    fig.savefig(os.path.join(folder, "calibration_maps.png"), dpi=150)
+    plt.close(fig)
+
+    # 2. learning curves
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4), sharey=False)
+    for ax, (title, truth) in zip(axes, [("Sigmoid-shaped distortion", true_prob_sigmoidal),
+                                          ("Plateau distortion", true_prob_plateau)]):
+        sizes, res = learning_curve(truth, seed=seed)
+        for k in ("platt", "isotonic"):
+            m = res[k].mean(1)
+            lo, hi = np.percentile(res[k], [10, 90], axis=1)
+            ax.fill_between(sizes, lo, hi, color=COL[k], alpha=0.15, lw=0)
+            ax.plot(sizes, m, color=COL[k], lw=2, marker="o", ms=4)
+            ax.annotate("Platt" if k == "platt" else "isotonic", (sizes[-1], m[-1]), xytext=(6, 0),
+                        textcoords="offset points", fontsize=8, color=COL["text"], va="center")
+        ax.set_xscale("log"); ax.set_yscale("log")
+        ax.set_title(title, fontsize=10)
+        ax.set_xlabel("calibration-set size", fontsize=9)
+        ax.set_ylabel("excess log loss over the true probability", fontsize=9)
+        ax.set_xlim(sizes[0] * 0.8, sizes[-1] * 3)
+        _style(ax)
+    fig.suptitle("Bias vs. variance: mean of 40 repeats, band = 10th to 90th percentile", fontsize=11)
+    fig.tight_layout()
+    fig.savefig(os.path.join(folder, "calibration_learning_curves.png"), dpi=150)
+    plt.close(fig)
+
+    # 3. reliability diagrams for real models
+    rm = real_models(seed)
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4.4))
+    for ax, (name, title) in zip(axes, [("naive_bayes", "Gaussian naive Bayes (over-confident)"),
+                                        ("random_forest", "Random forest (under-confident at the ends)")]):
+        y, probs, met = rm[name]["y"], rm[name]["probs"], rm[name]["metrics"]
+        ax.plot([0, 1], [0, 1], color="#bbbbbb", lw=1, ls=":")
+        for k in ("raw", "platt", "isotonic"):
+            mp, fy, _ = reliability(y, probs[k], bins=15, quantile=True)
+            lab = {"raw": "uncalibrated", "platt": "Platt", "isotonic": "isotonic"}[k]
+            ax.plot(mp, fy, color=COL[k], lw=2, marker="o", ms=4,
+                    label=f"{lab}  (ECE {met[k]['ece']:.3f}, log loss {met[k]['log_loss']:.3f})")
+        ax.set(xlim=(0, 1), ylim=(0, 1))
+        ax.set_title(title, fontsize=10)
+        ax.set_xlabel("mean predicted probability (15 equal-count bins)", fontsize=9)
+        ax.set_ylabel("observed frequency", fontsize=9)
+        ax.legend(fontsize=7.5, frameon=False, loc="upper left")
+        _style(ax)
+    fig.suptitle("Reliability diagrams on 25,000 test points, calibrators fit on 5,000 held-out points", fontsize=11)
+    fig.tight_layout()
+    fig.savefig(os.path.join(folder, "calibration_real_models.png"), dpi=150)
+    plt.close(fig)
+
+
+# ------------------------------------------------------------------ report
+def main():
+    np.set_printoptions(precision=4, suppress=True)
+    print("1. Known distortions, 2,000 calibration points, 200,000 test points")
+    for name, rows in distortion_table().items():
+        print(f"   {name}")
+        for k, m in rows.items():
+            print(f"     {k:9s} log loss {m['log_loss']:.4f}  Brier {m['brier']:.4f}  ECE {m['ece']:.4f}")
+
+    print("\n2. Excess log loss over the truth (mean of 40 repeats)")
+    for name, truth in [("sigmoidal", true_prob_sigmoidal), ("plateau", true_prob_plateau)]:
+        sizes, res = learning_curve(truth)
+        print(f"   {name}")
+        for i, n in enumerate(sizes):
+            print(f"     n={n:6d}  Platt {res['platt'][i].mean():.4f}  isotonic {res['isotonic'][i].mean():.4f}")
+
+    print("\n3. Ties", ties_demo())
+
+    print("\n4. Real models (test set of 25,000)")
+    for name, r in real_models().items():
+        print(f"   {name}")
+        for k, m in r["metrics"].items():
+            print(f"     {k:9s} " + "  ".join(f"{a} {b:.4f}" for a, b in m.items()))
+
+    if "--plot" in sys.argv:
+        plot_all(os.path.join(os.path.dirname(os.path.abspath(__file__)), "figures"))
+        print("\nfigures written to 20-evaluation/figures/")
+
+
+if __name__ == "__main__":
+    main()
