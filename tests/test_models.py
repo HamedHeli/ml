@@ -602,3 +602,25 @@ def test_online_evaluation():
     assert r["fixed_horizon"] < 0.07 and r["daily_peeking"] > 0.15
     r = on.ope(seed=1)
     assert abs(r["ips"] - r["true_new"]) < 0.01 < abs(r["naive"] - r["true_new"])
+
+
+def test_permutation_test():
+    from scipy import stats
+    pt = load("20-evaluation", "permutation_test")
+    rng = np.random.default_rng(0)
+    for st in (False, True):
+        x, y = rng.normal(0.5, 1, 8), rng.normal(0, 2, 7)
+        f = (lambda a, b: abs(stats.ttest_ind(a, b, equal_var=False).statistic)) if st else \
+            (lambda a, b: abs(a.mean() - b.mean()))
+        ref = stats.permutation_test((x, y), f, permutation_type="independent", n_resamples=np.inf,
+                                     alternative="greater").pvalue
+        assert np.isclose(pt.exact_permutation_test(x, y, studentize=st)[1], ref)
+    x, y = rng.normal(1, 1, 10), rng.normal(0, 1, 9)
+    d, p_exact = pt.exact_permutation_test(x, y)
+    d2, p = pt.permutation_test(x, y, n_perm=20000, seed=1)
+    assert np.isclose(d, x.mean() - y.mean()) and np.isclose(d2, d)
+    assert abs(p - p_exact) < 4 * pt.mc_standard_error(p_exact, 20000)
+    assert pt.permutation_test(x, y, n_perm=99, seed=0)[1] >= 0.01            # never 0
+    assert pt.permutation_test(x, y, n_perm=50, seed=3) == pt.permutation_test(x, y, n_perm=50, seed=3)
+    assert pt.permutation_test(np.ones(5), np.ones(4), n_perm=50)[1] == 1.0   # all splits tie
+    assert pt.demo_aa(reps=400, seed=1)["reject_rate"] < 0.09
