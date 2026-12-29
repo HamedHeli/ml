@@ -86,6 +86,10 @@ care about?* Only an experiment on real traffic answers it.
   horizon or sequential methods (alpha spending, always-valid p-values). Also: novelty and primacy effects, sample-ratio
   mismatch (the split is not 50/50, so assignment is broken), interference between units (marketplaces, social
   networks), and testing many metrics at once.
+- **Permutation test.** For a metric with heavy tails or many zeros (revenue per user), shuffle the arm labels to get
+  the null distribution of the difference in means without a normal approximation; see
+  [permutation-test.md](permutation-test.md) for the null hypothesis, why shuffling is allowed, and how to handle a
+  finite number of random permutations.
 - **Before the A/B test.** **Shadow mode** runs the new model on live traffic without acting on it: this catches skew
   and latency problems at no risk. **Canary** releases send a small share of traffic first.
 - **Interleaving** (for ranking): mix both rankers' results into one list for the same user and count which model's
@@ -102,11 +106,13 @@ care about?* Only an experiment on real traffic answers it.
 | [`leakage.py`](leakage.py) | feature selection outside vs. inside CV on random labels; a target-leaking feature; random vs. forward split on a drifting time series |
 | [`skew.py`](skew.py) | a fraud model with a batch and an online feature pipeline; unit, imputation and staleness bugs; feature-parity checks and PSI; real population drift for contrast |
 | [`online.py`](online.py) | two-proportion z-test and sample size; power by simulation; peeking in A/A tests; naive replay vs. IPS off-policy evaluation |
+| [`permutation_test.py`](permutation_test.py) | `permutation_test(x, y, n_perm, seed)`: two-sided permutation test for a difference in means, Monte Carlo p-value with the +1 rule, optional studentized (Welch) statistic, exact enumeration for small samples ([note](permutation-test.md)) |
 
 ```bash
 python 20-evaluation/leakage.py      # about 1 s
 python 20-evaluation/skew.py
 python 20-evaluation/online.py
+python 20-evaluation/permutation_test.py   # about 5 s
 ```
 
 **Leakage** (`leakage.py`)
